@@ -1,0 +1,34 @@
+{
+  "name": "reelflow-pipeline",
+  "version": "1.0.0",
+  "description": "ReelFlow — AI educational video generation pipeline",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "pipeline": "node --env-file=.env src/cli/index.js",
+    "preflight": "node --env-file=.env src/cli/index.js preflight",
+    "test": "node --experimental-vm-modules --env-file=.env --test src/tests/pipeline.test.js",
+    "test:watch": "node --experimental-vm-modules --env-file=.env --test --watch src/tests/pipeline.test.js",
+    "web:dev": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
+    "web:start": "npm --prefix web run start",
+    "dev": "npm run web:dev",
+    "build": "npm --prefix web run build",
+    "start": "npm --prefix web run start",
+    "lint": "npm --prefix web run lint"
+  },
+  "dependencies": {
+    "@google/genai": "^1.52.0",
+    "@remotion/bundler": "^4.0.0",
+    "@remotion/renderer": "^4.0.0",
+    "commander": "^12.1.0",
+    "dotenv": "^16.4.5",
+    "mongodb": "^7.7.0",
+    "react": "^18.3.0",
+    "react-dom": "^18.3.0",
+    "remotion": "^4.0.0",
+    "zod": "^3.23.8"
+  }
+}

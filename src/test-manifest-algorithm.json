@@ -1,0 +1,206 @@
+{
+  "runId": "test-algorithm-001",
+  "topic": "merge sort algorithm",
+  "voicePreset": "indian-english-male",
+  "workDir": "runs/test-algorithm-001",
+  "outputPath": "runs/test-algorithm-001/output.mp4",
+  "plan": {
+    "schemaVersion": 2,
+    "title": "Merge Sort Explained",
+    "audience": "CS students",
+    "learningObjective": "Understand merge sort divide-and-conquer strategy",
+    "language": "en",
+    "voicePreset": "indian-english-male",
+    "sources": [],
+    "scenes": [
+      {
+        "id": "scene-hook",
+        "title": "What is Merge Sort?",
+        "kicker": "Divide & Conquer",
+        "narration": "Imagine you have eight numbers completely out of order. Merge sort splits them in half, again and again, until every piece is tiny — then merges them back in perfect order.",
+        "pronunciation": [],
+        "visual": {
+          "component": "title",
+          "version": 1,
+          "data": {
+            "labels": ["Merge Sort", "Divide & Conquer", "O(n log n)"],
+            "searchQuery": "code programming algorithm dark terminal"
+          }
+        },
+        "events": [
+          {
+            "id": "evt-reveal-title",
+            "targetId": "scene-hook",
+            "action": "reveal",
+            "cue": { "phrase": "Merge sort", "occurrence": 1, "offsetMs": -150 },
+            "durationMs": 600
+          }
+        ],
+        "sourceIds": []
+      },
+      {
+        "id": "scene-divide",
+        "title": "Step 1: Divide",
+        "kicker": "Split the Array",
+        "narration": "We start with the full array: 38, 27, 43, 3. First, we split at the midpoint — left gets 38 and 27, right gets 43 and 3. Then we split each half again.",
+        "pronunciation": [],
+        "visual": {
+          "component": "algorithm",
+          "version": 1,
+          "data": {
+            "algorithmName": "Merge Sort",
+            "searchQuery": "binary code matrix green dark screen",
+            "steps": [
+              {
+                "id": "step-1",
+                "label": "Initial Array",
+                "description": "Start: unsorted array",
+                "array": [38, 27, 43, 3],
+                "action": "init"
+              },
+              {
+                "id": "step-2",
+                "label": "Split at mid",
+                "description": "Divide into two halves",
+                "array": [38, 27, 43, 3],
+                "splitAt": 2,
+                "action": "split"
+              },
+              {
+                "id": "step-3",
+                "label": "Split again",
+                "description": "Split each half further",
+                "leftArray": [38, 27],
+                "rightArray": [43, 3],
+                "action": "split"
+              }
+            ],
+            "currentStep": 0
+          }
+        },
+        "events": [
+          {
+            "id": "evt-step1",
+            "targetId": "step-1",
+            "action": "reveal",
+            "cue": { "phrase": "full array", "occurrence": 1, "offsetMs": -150 },
+            "durationMs": 600
+          },
+          {
+            "id": "evt-step2",
+            "targetId": "step-2",
+            "action": "highlight",
+            "cue": { "phrase": "split at the midpoint", "occurrence": 1, "offsetMs": -100 },
+            "durationMs": 500
+          },
+          {
+            "id": "evt-step3",
+            "targetId": "step-3",
+            "action": "reveal",
+            "cue": { "phrase": "split each half", "occurrence": 1, "offsetMs": -150 },
+            "durationMs": 600
+          }
+        ],
+        "sourceIds": []
+      },
+      {
+        "id": "scene-merge",
+        "title": "Step 2: Merge & Sort",
+        "kicker": "Compare & Combine",
+        "narration": "Now we merge. Compare 38 and 27 — 27 is smaller, so it goes first. The result is 27, 38. We do the same for 43 and 3 — getting 3, 43. Finally, merge both sorted halves.",
+        "pronunciation": [],
+        "visual": {
+          "component": "algorithm",
+          "version": 1,
+          "data": {
+            "algorithmName": "Merge Sort",
+            "searchQuery": "sorting algorithm visualization programming",
+            "steps": [
+              {
+                "id": "step-compare",
+                "label": "Compare 38 vs 27",
+                "description": "27 < 38, so 27 goes first",
+                "leftArray": [38, 27],
+                "comparing": [0, 1],
+                "action": "compare"
+              },
+              {
+                "id": "step-merge1",
+                "label": "Merge Left Half",
+                "description": "Sorted: [27, 38]",
+                "resultArray": [27, 38],
+                "action": "merge"
+              },
+              {
+                "id": "step-merge2",
+                "label": "Merge Right Half",
+                "description": "Sorted: [3, 43]",
+                "resultArray": [3, 43],
+                "action": "merge"
+              },
+              {
+                "id": "step-final",
+                "label": "Final Merge",
+                "description": "Complete sorted array",
+                "leftArray": [27, 38],
+                "rightArray": [3, 43],
+                "resultArray": [3, 27, 38, 43],
+                "action": "complete"
+              }
+            ],
+            "currentStep": 0
+          }
+        },
+        "events": [
+          {
+            "id": "evt-compare",
+            "targetId": "step-compare",
+            "action": "reveal",
+            "cue": { "phrase": "Compare 38 and 27", "occurrence": 1, "offsetMs": -150 },
+            "durationMs": 600
+          },
+          {
+            "id": "evt-merge1",
+            "targetId": "step-merge1",
+            "action": "reveal",
+            "cue": { "phrase": "result is 27", "occurrence": 1, "offsetMs": -100 },
+            "durationMs": 500
+          },
+          {
+            "id": "evt-final",
+            "targetId": "step-final",
+            "action": "emphasize",
+            "cue": { "phrase": "merge both sorted halves", "occurrence": 1, "offsetMs": -150 },
+            "durationMs": 800
+          }
+        ],
+        "sourceIds": []
+      },
+      {
+        "id": "scene-takeaway",
+        "title": "Key Takeaways",
+        "kicker": "Merge Sort Summary",
+        "narration": "Merge sort always takes O of n log n time — much faster than bubble sort's O of n squared. It is stable, predictable, and used in real production systems worldwide.",
+        "pronunciation": [],
+        "visual": {
+          "component": "takeaway",
+          "version": 1,
+          "data": {
+            "labels": ["O(n log n) always", "Divide & Conquer", "Stable Sort", "Production Ready"],
+            "searchQuery": "code terminal programming success green"
+          }
+        },
+        "events": [
+          {
+            "id": "evt-takeaway",
+            "targetId": "scene-takeaway",
+            "action": "reveal",
+            "cue": { "phrase": "Merge sort always", "occurrence": 1, "offsetMs": -150 },
+            "durationMs": 600
+          }
+        ],
+        "sourceIds": []
+      }
+    ]
+  }
+}

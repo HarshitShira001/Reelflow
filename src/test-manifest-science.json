@@ -1,0 +1,127 @@
+{
+  "runId": "test-science-001",
+  "topic": "how rain occurs",
+  "voicePreset": "indian-english-male",
+  "workDir": "runs/test-science-001",
+  "outputPath": "runs/test-science-001/output.mp4",
+  "plan": {
+    "schemaVersion": 2,
+    "title": "How Rain Occurs: The Water Cycle",
+    "audience": "Curious adult learners",
+    "learningObjective": "Understand the four continuous stages of rain formation and the water cycle",
+    "language": "en",
+    "voicePreset": "indian-english-male",
+    "sources": [],
+    "scenes": [
+      {
+        "id": "scene-hook",
+        "title": "Where Does Rain Come From?",
+        "kicker": "The Sky's Greatest Miracle",
+        "narration": "Have you ever wondered how billions of tons of water float miles above our heads and then fall back as gentle rain? It is all powered by Earth's eternal water cycle.",
+        "pronunciation": [],
+        "visual": {
+          "component": "title",
+          "version": 1,
+          "data": {
+            "labels": ["How Rain Occurs", "The Water Cycle", "Nature's Engine"],
+            "searchQuery": "rain drops falling water window cloudy storm"
+          }
+        },
+        "events": [
+          {
+            "id": "evt-title",
+            "targetId": "scene-hook",
+            "action": "reveal",
+            "cue": { "phrase": "water cycle", "occurrence": 1, "offsetMs": -150 },
+            "durationMs": 600
+          }
+        ],
+        "sourceIds": []
+      },
+      {
+        "id": "scene-cycle-diagram",
+        "title": "The 4 Stages of Rain",
+        "kicker": "Continuous Process",
+        "narration": "First, the sun warms oceans, causing evaporation. The rising vapor cools into clouds through condensation. Heavy clouds trigger precipitation as rain, which collects back in rivers.",
+        "pronunciation": [],
+        "visual": {
+          "component": "science-diagram",
+          "version": 1,
+          "data": {
+            "title": "Water Cycle Process",
+            "searchQuery": "water evaporation rising sun lake clouds",
+            "stages": [
+              { "id": "s1", "label": "Evaporation", "icon": "☀️", "x": 15, "y": 70, "description": "Sun heats water, turns to vapor" },
+              { "id": "s2", "label": "Condensation", "icon": "☁️", "x": 50, "y": 20, "description": "Vapor cools into dense clouds" },
+              { "id": "s3", "label": "Precipitation", "icon": "🌧️", "x": 80, "y": 65, "description": "Water droplets fall as rain" },
+              { "id": "s4", "label": "Collection", "icon": "💧", "x": 50, "y": 88, "description": "Water flows back to oceans" }
+            ],
+            "flows": [
+              { "id": "f1", "from": "s1", "to": "s2", "label": "Vapor rises", "animated": true },
+              { "id": "f2", "from": "s2", "to": "s3", "label": "Clouds cool", "animated": true },
+              { "id": "f3", "from": "s3", "to": "s4", "label": "Rain falls", "animated": true },
+              { "id": "f4", "from": "s4", "to": "s1", "label": "Cycle repeats", "animated": true }
+            ],
+            "particles": true
+          }
+        },
+        "events": [
+          {
+            "id": "evt-evap",
+            "targetId": "s1",
+            "action": "reveal",
+            "cue": { "phrase": "evaporation", "occurrence": 1, "offsetMs": -150 },
+            "durationMs": 500
+          },
+          {
+            "id": "evt-cond",
+            "targetId": "s2",
+            "action": "reveal",
+            "cue": { "phrase": "condensation", "occurrence": 1, "offsetMs": -150 },
+            "durationMs": 500
+          },
+          {
+            "id": "evt-precip",
+            "targetId": "s3",
+            "action": "reveal",
+            "cue": { "phrase": "precipitation", "occurrence": 1, "offsetMs": -150 },
+            "durationMs": 500
+          },
+          {
+            "id": "evt-coll",
+            "targetId": "s4",
+            "action": "reveal",
+            "cue": { "phrase": "rivers", "occurrence": 1, "offsetMs": -150 },
+            "durationMs": 500
+          }
+        ],
+        "sourceIds": []
+      },
+      {
+        "id": "scene-takeaway",
+        "title": "The Takeaway",
+        "kicker": "Nature in Motion",
+        "narration": "Every single raindrop falling today was once drank by dinosaurs millions of years ago. Earth never loses water — it just recycles it endlessly.",
+        "pronunciation": [],
+        "visual": {
+          "component": "takeaway",
+          "version": 1,
+          "data": {
+            "labels": ["Closed Earth System", "Constant Recycling", "Solar Powered", "Life Sustaining"],
+            "searchQuery": "fresh green rain drops leaves nature forest"
+          }
+        },
+        "events": [
+          {
+            "id": "evt-takeaway",
+            "targetId": "scene-takeaway",
+            "action": "reveal",
+            "cue": { "phrase": "recycles it endlessly", "occurrence": 1, "offsetMs": -150 },
+            "durationMs": 600
+          }
+        ],
+        "sourceIds": []
+      }
+    ]
+  }
+}

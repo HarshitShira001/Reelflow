@@ -1,0 +1,39 @@
+# Environment / secrets
+.env
+.env.local
+.env*.local
+.env*
+!.env.example
+web/.env*
+!web/.env.example
+.agents/mcp_config.json
+
+# Generated runs (audio, MP4 files)
+runs/
+.r2-cache/
+web/.r2-cache/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Next.js
+.next/
+web/.next/
+out/
+web/out/
+
+# Build
+dist/
+.remotion/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+*.swp
+
+# Graphify local AST cache
+graphify-out/cache/
