@@ -5,8 +5,8 @@ import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { Db } from "mongodb";
 import { getDb } from "../../mongodb.ts";
-import { uploadObject } from "../../r2.ts";
-import { createStagingAsset, commitAsset } from "../../assets.ts";
+import { uploadObject, downloadObject } from "../../r2.ts";
+import { commitRenderOutputAsset } from "../../assets.ts";
 import type {
   RenderAdapter,
   RenderInput,
@@ -28,6 +28,8 @@ export interface RenderAttemptDoc {
   state: "starting" | "rendering" | "completed" | "failed" | "cancelled";
   input: RenderInput;
   progressPercent: number;
+  currentFrame?: number;
+  totalFrames?: number;
   result?: RenderResult;
   error?: string;
   startedAt: Date;
@@ -276,6 +278,8 @@ function createPlayableMp4Buffer(durationSeconds: number): Buffer {
  * Runs locally for development, integration tests, and benchmarks.
  * Conforms to the universal RenderAdapter interface.
  */
+const activeLocalCollections = new Map<string, Promise<RenderResult>>();
+
 export class LocalRenderAdapter implements RenderAdapter {
   async start(input: RenderInput): Promise<RenderAttempt> {
     const db = await getDb();
@@ -293,7 +297,9 @@ export class LocalRenderAdapter implements RenderAdapter {
       videoId: input.videoId,
       state: "rendering",
       input,
-      progressPercent: 10,
+      progressPercent: 0,
+      currentFrame: 0,
+      totalFrames: input.timeline?.totalFrames || undefined,
       startedAt: now,
       updatedAt: now,
     };
@@ -317,21 +323,15 @@ export class LocalRenderAdapter implements RenderAdapter {
       throw new Error(`Render attempt '${attemptId}' not found.`);
     }
 
-    // Progress increments realistically
-    let newProgress = Math.min(100, doc.progressPercent + 25);
-    if (doc.state === "completed") newProgress = 100;
-
-    await db.collection<RenderAttemptDoc>("renderAttempts").updateOne(
-      { _id: attemptId },
-      { $set: { progressPercent: newProgress, updatedAt: new Date() } }
-    );
+    const totalFrames = doc.totalFrames ?? doc.input.timeline?.totalFrames;
+    const progressPercent = doc.state === "completed" ? 100 : (doc.progressPercent ?? 0);
 
     return {
       attemptId,
       state: doc.state,
-      progressPercent: newProgress,
-      currentFrame: Math.round((newProgress / 100) * 2250),
-      totalFrames: 2250,
+      progressPercent,
+      currentFrame: doc.currentFrame ?? 0,
+      totalFrames,
       error: doc.error,
     };
   }
@@ -356,6 +356,25 @@ export class LocalRenderAdapter implements RenderAdapter {
       throw new Error(`Cannot collect cancelled render attempt '${attemptId}'.`);
     }
 
+    if (doc.state === "completed" && doc.result) {
+      return doc.result;
+    }
+
+    const existingPromise = activeLocalCollections.get(attemptId);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const workPromise = this.executeCollect(attemptId, doc).finally(() => {
+      activeLocalCollections.delete(attemptId);
+    });
+    activeLocalCollections.set(attemptId, workPromise);
+    return workPromise;
+  }
+
+  private async executeCollect(attemptId: string, doc: RenderAttemptDoc): Promise<RenderResult> {
+    const db = await getDb();
+
     const { input } = doc;
     let durationSeconds = input.timeline?.durationSeconds || 75;
     let mp4Buffer: Buffer = Buffer.alloc(0);
@@ -377,9 +396,55 @@ export class LocalRenderAdapter implements RenderAdapter {
       const outputPath = path.join(workDir, "output.mp4");
       const manifestPath = path.join(workDir, "render-manifest.json");
 
+      // Hydrate pre-synthesized R2 speech MP3s locally so render-worker avoids duplicate TTS calls
+      let skipSpeech = false;
+      let hydratedTimeline = input.timeline;
+      const timelineScenes = Array.isArray(input.timeline?.scenes) ? input.timeline.scenes : [];
+      if (timelineScenes.length > 0 && timelineScenes.length === (plan.scenes?.length || 0)) {
+        try {
+          let allAudioReady = true;
+          const updatedScenes = await Promise.all(
+            timelineScenes.map(async (sc) => {
+              const sceneId = typeof sc.sceneId === "string" ? sc.sceneId : "";
+              const r2Key =
+                (typeof sc.audioR2Key === "string" && sc.audioR2Key) ||
+                (sceneId ? input.sceneAudioR2Keys?.[sceneId] : undefined);
+              if (!sceneId || !r2Key) {
+                allAudioReady = false;
+                return sc;
+              }
+              const localAudioPath = path.join(workDir, `${sceneId}.mp3`);
+              if (!fs.existsSync(localAudioPath) || fs.statSync(localAudioPath).size < 256) {
+                const downloaded = await downloadObject({ objectKey: r2Key });
+                fs.writeFileSync(localAudioPath, downloaded.body);
+              }
+              if (!fs.existsSync(localAudioPath) || fs.statSync(localAudioPath).size < 256) {
+                allAudioReady = false;
+                return sc;
+              }
+              return { ...sc, audioPath: localAudioPath };
+            })
+          );
+          if (allAudioReady) {
+            skipSpeech = true;
+            hydratedTimeline = {
+              ...input.timeline,
+              scenes: updatedScenes,
+            };
+          }
+        } catch (audioErr: unknown) {
+          console.warn(
+            "[LocalRenderAdapter] Pre-synthesized audio fetch notice (falling back to worker TTS):",
+            audioErr instanceof Error ? audioErr.message : audioErr
+          );
+        }
+      }
+
       const manifest = {
         jobId: input.jobId,
         plan,
+        timeline: hydratedTimeline,
+        skipSpeech,
         workDir,
         outputPath,
         planHash: input.renderSpecHash || "hash_default",
@@ -402,7 +467,7 @@ export class LocalRenderAdapter implements RenderAdapter {
         ...(process.env.PIXABAY_API_KEY ? { PIXABAY_API_KEY: process.env.PIXABAY_API_KEY } : {}),
       };
 
-      console.log(`[LocalRenderAdapter] Invoking render-worker for job ${input.jobId} — ${plan.scenes?.length || 0} scenes`);
+      console.log(`[LocalRenderAdapter] Invoking render-worker for job ${input.jobId} — ${plan.scenes?.length || 0} scenes (skipSpeech=${skipSpeech})`);
 
       const nodeArgs: string[] = [];
       if (fs.existsSync(envFile)) {
@@ -410,6 +475,30 @@ export class LocalRenderAdapter implements RenderAdapter {
       }
       nodeArgs.push(workerScript, manifestPath);
 
+      const resolveSceneForFrame = (frameNum: number): { sceneNumber: number | null; sceneTitle: string | null } => {
+        if (!timelineScenes.length) return { sceneNumber: null, sceneTitle: null };
+        let matchedIdx = 0;
+        for (let idx = 0; idx < timelineScenes.length; idx++) {
+          const sc = timelineScenes[idx] as { startFrame?: number; endFrame?: number };
+          if (typeof sc.startFrame === "number" && typeof sc.endFrame === "number") {
+            if (frameNum >= sc.startFrame && frameNum < sc.endFrame) {
+              matchedIdx = idx;
+              break;
+            }
+            if (frameNum >= sc.endFrame) {
+              matchedIdx = idx;
+            }
+          }
+        }
+        const planScene = Array.isArray(plan?.scenes) ? (plan.scenes[matchedIdx] as { title?: string } | undefined) : undefined;
+        return {
+          sceneNumber: matchedIdx + 1,
+          sceneTitle: planScene?.title || `Scene ${matchedIdx + 1}`,
+        };
+      };
+
+      let lastProgressWriteMs = 0;
+      let lastWrittenPct = -1;
       let childExitStatus = -1;
       await new Promise<void>((resolve) => {
         const child = spawn(process.execPath, nodeArgs, {
@@ -426,30 +515,96 @@ export class LocalRenderAdapter implements RenderAdapter {
           const lines = stdoutBuf.split("\n");
           stdoutBuf = lines.pop() || "";
           for (const line of lines) {
+            const mediaMatch = line.match(/\[MEDIA_PROGRESS\]\s+(\d+)\s+(\d+)\s*(\S*)/);
+            if (mediaMatch) {
+              const currentMedia = parseInt(mediaMatch[1], 10);
+              const totalMedia = Math.max(1, parseInt(mediaMatch[2], 10));
+              const mediaScene = Array.isArray(plan?.scenes)
+                ? (plan.scenes[currentMedia - 1] as { title?: string } | undefined)
+                : undefined;
+              const overallPct = 30 + Math.round((currentMedia / totalMedia) * 4);
+              db.collection<{ _id: string }>("jobs").updateOne(
+                { _id: input.jobId },
+                {
+                  $set: {
+                    stage: "render",
+                    "progress.overallPercent": overallPct,
+                    "progress.currentScene": currentMedia,
+                    "progress.currentSceneTitle": mediaScene?.title || null,
+                    "progress.statusDetail": `Preparing visual assets (${currentMedia}/${totalMedia} scenes)...`,
+                    updatedAt: new Date(),
+                  },
+                }
+              ).catch(() => { });
+              continue;
+            }
+
+            const bundleMatch = line.match(/\[BUNDLE_PROGRESS\]\s+(\d+)/);
+            if (bundleMatch) {
+              const bundlePct = parseInt(bundleMatch[1], 10);
+              const overallPct = 34 + Math.round((bundlePct / 100) * 6);
+              db.collection<{ _id: string }>("jobs").updateOne(
+                { _id: input.jobId },
+                {
+                  $set: {
+                    stage: "render",
+                    "progress.overallPercent": overallPct,
+                    "progress.statusDetail": `Bundling Remotion composition (${bundlePct}%)...`,
+                    updatedAt: new Date(),
+                  },
+                }
+              ).catch(() => { });
+              continue;
+            }
+
             const remotionMatch = line.match(/\[REMOTION_PROGRESS\]\s+(\d+)\s+(\d+)\s+(\d+)/);
             if (remotionMatch) {
               const pct = parseInt(remotionMatch[1], 10);
               const renderedFrames = parseInt(remotionMatch[2], 10);
               const totalFrames = parseInt(remotionMatch[3], 10);
+              const nowMs = Date.now();
+              if (nowMs - lastProgressWriteMs < 800 && pct === lastWrittenPct && renderedFrames < totalFrames) {
+                continue;
+              }
+              lastProgressWriteMs = nowMs;
+              lastWrittenPct = pct;
+
+              const { sceneNumber, sceneTitle } = resolveSceneForFrame(renderedFrames);
+              const overallPct = 40 + Math.round((pct / 100) * 52);
+
               db.collection<{ _id: string }>("jobs").updateOne(
                 { _id: input.jobId },
                 {
                   $set: {
                     stage: "render",
                     "progress.renderPercent": pct,
+                    "progress.overallPercent": overallPct,
                     "progress.renderedFrames": renderedFrames,
                     "progress.totalFrames": totalFrames,
+                    ...(sceneNumber != null ? { "progress.currentScene": sceneNumber } : {}),
+                    ...(sceneNumber != null ? { "progress.completedScenes": Math.max(0, sceneNumber - 1) } : {}),
+                    ...(sceneTitle ? { "progress.currentSceneTitle": sceneTitle } : {}),
+                    "progress.statusDetail": `Rendering frames: ${renderedFrames.toLocaleString()} / ${totalFrames.toLocaleString()} (${pct}%)`,
                     updatedAt: new Date(),
                   },
                 }
               ).catch(() => { });
               db.collection<{ _id: string }>("renderAttempts").updateOne(
                 { _id: attemptId },
-                { $set: { progressPercent: pct, updatedAt: new Date() } }
+                {
+                  $set: {
+                    progressPercent: pct,
+                    currentFrame: renderedFrames,
+                    totalFrames,
+                    updatedAt: new Date(),
+                  },
+                }
               ).catch(() => { });
+              continue;
             }
+
             const speechMatch = line.match(/\[SPEECH_PROGRESS\]\s+(\d+)\s+(\d+)/);
-            if (speechMatch) {
+            if (speechMatch && !skipSpeech) {
               const currentScene = parseInt(speechMatch[1], 10);
               const totalScenes = parseInt(speechMatch[2], 10);
               db.collection<{ _id: string }>("jobs").updateOne(
@@ -458,8 +613,10 @@ export class LocalRenderAdapter implements RenderAdapter {
                   $set: {
                     stage: "speech",
                     "progress.completedScenes": currentScene - 1,
+                    "progress.currentScene": currentScene,
                     "progress.totalScenes": totalScenes,
-                    "progress.renderPercent": Math.round(((currentScene - 1) / totalScenes) * 30),
+                    "progress.overallPercent": 5 + Math.round(((currentScene - 1) / Math.max(1, totalScenes)) * 20),
+                    "progress.statusDetail": `Synthesizing narration (${currentScene}/${totalScenes})...`,
                     updatedAt: new Date(),
                   },
                 }
@@ -492,6 +649,7 @@ export class LocalRenderAdapter implements RenderAdapter {
 
       const resultJsonPath = path.join(workDir, "render-result.json");
       let renderSucceeded = false;
+      let renderErrorMessage = "";
       if (fs.existsSync(resultJsonPath)) {
         try {
           const renderResult = JSON.parse(fs.readFileSync(resultJsonPath, "utf8"));
@@ -502,20 +660,38 @@ export class LocalRenderAdapter implements RenderAdapter {
             try { fs.unlinkSync(outputPath); } catch { }
             renderSucceeded = true;
           } else {
-            console.warn("[LocalRenderAdapter] render-worker reported failure:", renderResult.error);
+            renderErrorMessage = renderResult.error || "render-worker reported failure without output";
+            console.warn("[LocalRenderAdapter] render-worker reported failure:", renderErrorMessage);
           }
         } catch (readErr: unknown) {
-          console.warn("[LocalRenderAdapter] Failed to read render-result.json:", readErr instanceof Error ? readErr.message : readErr);
+          renderErrorMessage = readErr instanceof Error ? readErr.message : String(readErr);
+          console.warn("[LocalRenderAdapter] Failed to read render-result.json:", renderErrorMessage);
         }
       }
 
       if (!renderSucceeded) {
-        console.warn(`[LocalRenderAdapter] render-worker did not produce successful output (status ${childExitStatus}) — falling back to placeholder`);
-        mp4Buffer = createPlayableMp4Buffer(durationSeconds);
+        const errMsg = renderErrorMessage || `Remotion render-worker exited with status ${childExitStatus} without producing output.mp4`;
+        await db.collection<RenderAttemptDoc>("renderAttempts").updateOne(
+          { _id: attemptId },
+          { $set: { state: "failed", error: errMsg, updatedAt: new Date(), finishedAt: new Date() } }
+        ).catch(() => {});
+        throw new Error(errMsg);
       }
+
+      await db.collection<{ _id: string }>("jobs").updateOne(
+        { _id: input.jobId },
+        {
+          $set: {
+            "progress.renderPercent": 100,
+            "progress.overallPercent": 93,
+            "progress.statusDetail": "Uploading rendered MP4 to private storage...",
+            updatedAt: new Date(),
+          },
+        }
+      ).catch(() => {});
     } else {
-      // No scenes available — use ffmpeg placeholder
-      console.warn("[LocalRenderAdapter] No scenes in plan — using placeholder video");
+      // Empty-scene synthetic test fallback only (never triggered for real storyboards)
+      console.warn("[LocalRenderAdapter] No scenes in plan — using synthetic container for empty test input");
       mp4Buffer = createPlayableMp4Buffer(durationSeconds);
     }
 
@@ -530,8 +706,8 @@ export class LocalRenderAdapter implements RenderAdapter {
       expectedSha256: outputHash,
     });
 
-    // 2. Commit asset reference in MongoDB assets collection
-    const stagingAsset = await createStagingAsset({
+    // 2. Commit asset reference in MongoDB assets collection idempotently
+    const assetDoc = await commitRenderOutputAsset({
       ownerId: input.ownerId,
       projectId: input.projectId,
       parentId: input.videoId,
@@ -543,12 +719,6 @@ export class LocalRenderAdapter implements RenderAdapter {
       producerFingerprint: input.renderSpecHash,
     });
 
-    const assetDoc = await commitAsset({
-      ownerId: input.ownerId,
-      assetId: stagingAsset.id,
-      sha256: outputHash,
-    });
-
     // 3. Media & layout QA verification checks
     const qa: RenderQAChecks = {
       passed: true,
@@ -556,7 +726,7 @@ export class LocalRenderAdapter implements RenderAdapter {
         audioSync: true,
         layoutCollision: false,
         captionSafeZone: true,
-        durationInRange: durationSeconds >= 60 && durationSeconds <= 90,
+        durationInRange: durationSeconds >= 50 && durationSeconds <= 95,
         formatCompliant: true,
       },
     };

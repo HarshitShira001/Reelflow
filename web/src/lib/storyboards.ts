@@ -1508,10 +1508,9 @@ async function callGeminiStoryboard(params: {
   voicePreset: string;
 }): Promise<PlanV2 | null> {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return null;
+  if (!apiKey || apiKey === "mock-gemini-key") return null;
 
-  const model = process.env.GEMINI_MODEL || "gemini-3.5-flash";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  const { fetchGeminiGenerateContent } = await import("@/lib/gemini");
 
   const systemInstructions =
     "You are an expert educational video director and instructional designer for ReelFlow, producing 1:00 to 1:30 minute (60 to 90 seconds) vertical explainers. " +
@@ -1541,10 +1540,15 @@ Voice: "${params.voicePreset}"
 ${params.notes ? `Reference Notes:\n${params.notes.slice(0, 5000)}` : ""}`;
 
   try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(45000),
+    const res = await fetchGeminiGenerateContent({
+      label: "storyboard",
+      apiKey,
+      defaultModel: "gemini-3.5-flash",
+      primaryTimeoutMs: 18000,
+      fallbackTimeoutMs: 22000,
+      request: {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         contents: [
           {
@@ -1556,12 +1560,11 @@ ${params.notes ? `Reference Notes:\n${params.notes.slice(0, 5000)}` : ""}`;
           temperature: 0.6,
           responseMimeType: "application/json",
         },
-      }),
+        }),
+      },
     });
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      console.warn(`[callGeminiStoryboard] Gemini API returned status ${res.status}: ${errText.slice(0, 200)}`);
+    if (!res) {
       return null;
     }
     const json = await res.json();

@@ -42,8 +42,14 @@ export interface JobProgress {
   completedScenes: number | null;
   totalScenes: number | null;
   renderPercent: number | null;
+  overallPercent?: number | null;
+  currentScene?: number | null;
+  currentSceneTitle?: string | null;
   renderedFrames?: number | null;
   totalFrames?: number | null;
+  statusDetail?: string | null;
+  stageStartedAt?: Record<string, string> | null;
+  stageDurationsMs?: Record<string, number> | null;
 }
 
 export interface JobError {
@@ -584,7 +590,15 @@ export async function retryJob(params: {
         progress: {
           completedScenes: 0,
           totalScenes: job.progress?.totalScenes ?? null,
-          renderPercent: 0,
+          renderPercent: null,
+          overallPercent: 0,
+          currentScene: null,
+          currentSceneTitle: null,
+          renderedFrames: null,
+          totalFrames: null,
+          statusDetail: "Queued for retry...",
+          stageStartedAt: { queued: now.toISOString() },
+          stageDurationsMs: {},
         },
         actions: { cancel: true, retry: false, regenerate: false },
         deadlineAt: new Date(now.getTime() + 15 * 60 * 1000), // 15-minute SLA
@@ -662,9 +676,11 @@ export async function updateJobProgress(params: {
   jobId: string;
   stage?: JobStage;
   progress?: Partial<JobProgress>;
+  stageStartedAtUpdate?: Record<string, string>;
+  stageDurationsMsUpdate?: Record<string, number>;
   state?: JobState;
 }): Promise<void> {
-  const { jobId, stage, progress, state } = params;
+  const { jobId, stage, progress, stageStartedAtUpdate, stageDurationsMsUpdate, state } = params;
   const db = await getDb();
 
   const updateFields: Record<string, unknown> = { updatedAt: new Date() };
@@ -679,6 +695,40 @@ export async function updateJobProgress(params: {
     }
     if (progress.renderPercent !== undefined) {
       updateFields["progress.renderPercent"] = progress.renderPercent;
+    }
+    if (progress.overallPercent !== undefined) {
+      updateFields["progress.overallPercent"] = progress.overallPercent;
+    }
+    if (progress.currentScene !== undefined) {
+      updateFields["progress.currentScene"] = progress.currentScene;
+    }
+    if (progress.currentSceneTitle !== undefined) {
+      updateFields["progress.currentSceneTitle"] = progress.currentSceneTitle;
+    }
+    if (progress.renderedFrames !== undefined) {
+      updateFields["progress.renderedFrames"] = progress.renderedFrames;
+    }
+    if (progress.totalFrames !== undefined) {
+      updateFields["progress.totalFrames"] = progress.totalFrames;
+    }
+    if (progress.statusDetail !== undefined) {
+      updateFields["progress.statusDetail"] = progress.statusDetail;
+    }
+    if (progress.stageStartedAt !== undefined) {
+      updateFields["progress.stageStartedAt"] = progress.stageStartedAt;
+    }
+    if (progress.stageDurationsMs !== undefined) {
+      updateFields["progress.stageDurationsMs"] = progress.stageDurationsMs;
+    }
+  }
+  if (stageStartedAtUpdate) {
+    for (const [k, v] of Object.entries(stageStartedAtUpdate)) {
+      updateFields[`progress.stageStartedAt.${k}`] = v;
+    }
+  }
+  if (stageDurationsMsUpdate) {
+    for (const [k, v] of Object.entries(stageDurationsMsUpdate)) {
+      updateFields[`progress.stageDurationsMs.${k}`] = v;
     }
   }
 
@@ -769,6 +819,9 @@ export async function completeJob(params: {
         state: "succeeded",
         stage: "finalize",
         activeSlot: null,
+        "progress.overallPercent": 100,
+        "progress.renderPercent": 100,
+        "progress.statusDetail": "Video ready for review",
         result: result || { kind: "video", ...(videoId ? { videoId } : {}) },
         actions: { cancel: false, retry: false, regenerate: true },
         finishedAt: now,

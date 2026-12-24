@@ -1,0 +1,11 @@
+# Never upload secrets or local dev caches to Vercel
+.env
+.env.*
+!.env.example
+.r2-cache
+.next
+.vercel
+node_modules
+tsconfig.tsbuildinfo
+AGENTS.md
+*.log

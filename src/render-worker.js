@@ -97,62 +97,84 @@ let assetServer = null;
 try {
   mkdirSync(workDir, { recursive: true });
 
-  // ── Step 1: Speech Synthesis ──────────────────────────────────────────────
-  const { ElevenLabsSpeech } = await import(pathToFileURL(resolve(ROOT_DIR, 'src/providers/elevenlabs-speech.js')).href);
-  const speechProvider = new ElevenLabsSpeech();
-  const voicePreset = plan.voicePreset || 'indian-english-male';
-  const sceneAudioList = [];
+  let timeline = null;
+  const hasPrecomputedTimeline = Boolean(
+    manifest.skipSpeech &&
+    manifest.timeline &&
+    Array.isArray(manifest.timeline.scenes) &&
+    manifest.timeline.scenes.length === (plan?.scenes?.length || 0) &&
+    manifest.timeline.scenes.every(sc => sc.audioPath && existsSync(sc.audioPath))
+  );
 
-  console.log(`[render-worker] Voice preset: ${voicePreset}`);
+  if (hasPrecomputedTimeline) {
+    timeline = manifest.timeline;
+    console.log(`[render-worker] Reusing pre-synthesized audio & timeline (${timeline.totalFrames} frames = ${Number(timeline.durationSeconds || 0).toFixed(2)}s)`);
+  } else {
+    // ── Step 1: Speech Synthesis ────────────────────────────────────────────
+    const { ElevenLabsSpeech } = await import(pathToFileURL(resolve(ROOT_DIR, 'src/providers/elevenlabs-speech.js')).href);
+    const speechProvider = new ElevenLabsSpeech();
+    const voicePreset = plan.voicePreset || 'indian-english-male';
+    const sceneAudioList = [];
 
-  for (let i = 0; i < plan.scenes.length; i++) {
-    const scene = plan.scenes[i];
-    const audioPath = join(workDir, `${scene.id}.mp3`);
-    const alignmentPath = join(workDir, `${scene.id}-align.json`);
+    console.log(`[render-worker] Voice preset: ${voicePreset}`);
 
-    console.log(`[render-worker] Scene ${i + 1}/${plan.scenes.length}: "${scene.id}" — generating speech...`);
-    console.log(`[SPEECH_PROGRESS] ${i + 1} ${plan.scenes.length} ${scene.id}`);
+    for (let i = 0; i < plan.scenes.length; i++) {
+      const scene = plan.scenes[i];
+      const audioPath = join(workDir, `${scene.id}.mp3`);
+      const alignmentPath = join(workDir, `${scene.id}-align.json`);
 
-    const audioResult = await speechProvider.generateSceneAudio({
-      sceneId: scene.id,
-      narration: scene.narration,
-      pronunciation: scene.pronunciation || [],
-      voicePreset,
-      audioPath,
-      alignmentPath,
-    });
+      console.log(`[render-worker] Scene ${i + 1}/${plan.scenes.length}: "${scene.id}" — generating speech...`);
+      console.log(`[SPEECH_PROGRESS] ${i + 1} ${plan.scenes.length} ${scene.id}`);
 
-    // Cache alignment for reuse
-    writeFileSync(alignmentPath, JSON.stringify({
-      fingerprint: audioResult.fingerprint,
-      wordTimings: audioResult.wordTimings,
-      sha256: audioResult.sha256,
-      durationSeconds: audioResult.durationSeconds,
-    }, null, 2));
+      const audioResult = await speechProvider.generateSceneAudio({
+        sceneId: scene.id,
+        narration: scene.narration,
+        pronunciation: scene.pronunciation || [],
+        voicePreset,
+        audioPath,
+        alignmentPath,
+      });
 
-    sceneAudioList.push({
-      sceneId: scene.id,
-      audioPath: audioResult.audioPath,
-      durationSeconds: audioResult.durationSeconds,
-      wordTimings: audioResult.wordTimings,
-      fingerprint: audioResult.fingerprint,
-      sha256: audioResult.sha256,
-    });
+      writeFileSync(alignmentPath, JSON.stringify({
+        fingerprint: audioResult.fingerprint,
+        wordTimings: audioResult.wordTimings,
+        sha256: audioResult.sha256,
+        durationSeconds: audioResult.durationSeconds,
+      }, null, 2));
 
-    console.log(`[render-worker]   → ${audioResult.durationSeconds.toFixed(2)}s, ${audioResult.wordTimings.length} word timings`);
+      sceneAudioList.push({
+        sceneId: scene.id,
+        audioPath: audioResult.audioPath,
+        durationSeconds: audioResult.durationSeconds,
+        wordTimings: audioResult.wordTimings,
+        fingerprint: audioResult.fingerprint,
+        sha256: audioResult.sha256,
+      });
+
+      console.log(`[render-worker]   → ${audioResult.durationSeconds.toFixed(2)}s, ${audioResult.wordTimings.length} word timings`);
+    }
+
+    writeFileSync(join(workDir, 'speech.json'), JSON.stringify(sceneAudioList, null, 2));
+
+    // ── Step 2: Compile Timeline ────────────────────────────────────────────
+    const { TimelineCompiler } = await import(pathToFileURL(resolve(ROOT_DIR, 'src/timing/timeline-compiler.js')).href);
+    const compiler = new TimelineCompiler();
+    const sceneAudioMap = new Map(sceneAudioList.map(item => [item.sceneId, item]));
+    timeline = compiler.compile(plan, sceneAudioMap, planHash);
+    writeFileSync(join(workDir, 'timeline.json'), JSON.stringify(timeline, null, 2));
+    console.log(`[render-worker] Timeline compiled: ${timeline.totalFrames} frames = ${timeline.durationSeconds.toFixed(2)}s`);
   }
 
-  writeFileSync(join(workDir, 'speech.json'), JSON.stringify(sceneAudioList, null, 2));
-
-  // ── Step 1.5: Video Acquisition for ALL Scenes ─────────────────────────────
-  // Cinematic scenes: full-screen video background
-  // All other scenes: ambient blurred background video matched to scene topic
-  console.log('[render-worker] Step 1.5: Resolving visual footage for all scenes...');
+  // ── Step 1.5: Video/Image Acquisition for ALL Scenes ──────────────────────
+  // Download pre-enriched or searched media locally and serve via 127.0.0.1.
+  // Never leave remote http(s) URLs that failed to download (e.g. Pixabay 429)
+  // so Remotion Chromium never aborts mid-render.
+  console.log('[render-worker] Resolving visual footage for all scenes...');
   try {
     assetServer = await startLocalAssetServer(workDir);
     console.log(`[render-worker] Local media asset server listening at ${assetServer.baseUrl}`);
   } catch (srvErr) {
-    console.warn('[render-worker] Notice: Could not start local media server, using remote URLs:', srvErr?.message || srvErr);
+    console.warn('[render-worker] Notice: Could not start local media server:', srvErr?.message || srvErr);
   }
 
   try {
@@ -163,8 +185,8 @@ try {
       const scene = plan.scenes[i];
       const component = scene.visual?.component || 'cinematic';
       const isCinematic = component === 'cinematic';
+      console.log(`[MEDIA_PROGRESS] ${i + 1} ${plan.scenes.length} ${scene.id}`);
 
-      // Build specific search query for this scene
       const searchQuery = scene.visual?.data?.searchQuery
         || (isCinematic ? `${plan.title} ${scene.kicker || scene.title}` : null)
         || `${scene.kicker || scene.title || plan.title}`;
@@ -174,79 +196,118 @@ try {
       scene.visual = scene.visual || { component, version: 1, data: {} };
       scene.visual.data = scene.visual.data || {};
 
-      // Resolve local file URLs via asset server
-      const resolveUrl = (filePath, remoteUrl) => {
+      const resolveLocalUrl = (filePath) => {
         if (filePath && existsSync(filePath) && assetServer) {
           return `${assetServer.baseUrl}/${basename(filePath)}`;
         }
-        return remoteUrl || null;
+        return null;
       };
 
-      if (isCinematic) {
-        console.log(`[render-worker] Scene ${i + 1}/${plan.scenes.length} ("${scene.id}" / cinematic): Fetching video footage for "${searchQuery}"...`);
-        const videoResult = await videoProvider.fetchVideoForScene({
-          sceneId: scene.id,
-          query: searchQuery,
-          fallbackQuery,
-          workDir,
-        });
+      const clearVideoFields = () => {
+        delete scene.visual.data.videoPath;
+        delete scene.visual.data.videoUrl;
+        delete scene.visual.data.bgVideoUrl;
+      };
+      const clearImageFields = () => {
+        delete scene.visual.data.imagePath;
+        delete scene.visual.data.imageUrl;
+        delete scene.visual.data.bgImageUrl;
+        delete scene.visual.data.previewImage;
+      };
 
-        if (videoResult?.success) {
-          const videoUrl = resolveUrl(videoResult.videoPath, videoResult.videoUrl);
-          const imageUrl = resolveUrl(videoResult.imagePath, videoResult.imageUrl);
-          if (videoUrl) {
-            scene.visual.data.videoPath = videoUrl;
-            scene.visual.data.videoUrl = videoUrl;
-            scene.visual.data.bgVideoUrl = videoUrl;
+      const preEnrichedVideo = scene.visual.data.videoUrl || scene.visual.data.bgVideoUrl;
+      const preEnrichedImage = scene.visual.data.imageUrl || scene.visual.data.bgImageUrl;
+
+      if (isCinematic) {
+        let localVideoUrl = null;
+        let localImageUrl = null;
+
+        if (typeof preEnrichedVideo === 'string' && preEnrichedVideo.startsWith('http')) {
+          const vidPath = join(workDir, `${scene.id}-bg.mp4`);
+          if (await videoProvider.downloadVideo({ url: preEnrichedVideo, outputPath: vidPath })) {
+            localVideoUrl = resolveLocalUrl(vidPath);
           }
-          if (imageUrl) {
-            scene.visual.data.imagePath = imageUrl;
-            scene.visual.data.imageUrl = imageUrl;
-            scene.visual.data.bgImageUrl = imageUrl;
+        }
+        if (!localVideoUrl) {
+          console.log(`[render-worker] Scene ${i + 1}/${plan.scenes.length} ("${scene.id}" / cinematic): Fetching video footage for "${searchQuery}"...`);
+          const videoResult = await videoProvider.fetchVideoForScene({
+            sceneId: scene.id,
+            query: searchQuery,
+            fallbackQuery,
+            workDir,
+          });
+          if (videoResult?.success) {
+            localVideoUrl = resolveLocalUrl(videoResult.videoPath);
+            localImageUrl = resolveLocalUrl(videoResult.imagePath);
           }
-          if (videoResult.previewImage) {
-            scene.visual.data.previewImage = videoResult.previewImage;
+        }
+        if (!localVideoUrl && !localImageUrl && typeof preEnrichedImage === 'string' && preEnrichedImage.startsWith('http')) {
+          const imgPath = join(workDir, `${scene.id}-img.jpg`);
+          if (await videoProvider.downloadVideo({ url: preEnrichedImage, outputPath: imgPath })) {
+            localImageUrl = resolveLocalUrl(imgPath);
           }
-          console.log(`[render-worker]   → Full-screen video for "${scene.id}": ${videoUrl || imageUrl}`);
+        }
+
+        if (localVideoUrl) {
+          scene.visual.data.videoPath = localVideoUrl;
+          scene.visual.data.videoUrl = localVideoUrl;
+          scene.visual.data.bgVideoUrl = localVideoUrl;
+          console.log(`[render-worker]   → Local video for "${scene.id}": ${localVideoUrl}`);
         } else {
-          console.log(`[render-worker]   → Scene "${scene.id}" (cinematic): ${videoResult?.reason || 'No video found'}`);
+          clearVideoFields();
+        }
+        if (localImageUrl) {
+          scene.visual.data.imagePath = localImageUrl;
+          scene.visual.data.imageUrl = localImageUrl;
+          scene.visual.data.bgImageUrl = localImageUrl;
+        } else {
+          clearImageFields();
         }
       } else {
-        // Diagram / concept / flow / process scenes: fetch vertical high-res photo for ambient context
-        console.log(`[render-worker] Scene ${i + 1}/${plan.scenes.length} ("${scene.id}" / ${component}): Fetching contextual photo for "${searchQuery}"...`);
-        const imageResult = await videoProvider.fetchImageForScene({
-          sceneId: `${scene.id}-bg`,
-          query: searchQuery,
-          fallbackQuery,
-          workDir,
-        });
-
-        if (imageResult?.success) {
-          const imageUrl = resolveUrl(imageResult.imagePath, imageResult.imageUrl);
-          if (imageUrl) {
-            scene.visual.data.imagePath = imageUrl;
-            scene.visual.data.imageUrl = imageUrl;
-            scene.visual.data.bgImageUrl = imageUrl;
-            scene.visual.data.previewImage = imageResult.previewImage || imageUrl;
+        clearVideoFields();
+        let localImageUrl = null;
+        const imgOut = join(workDir, `${scene.id}-bg-img.jpg`);
+        if (typeof preEnrichedImage === 'string' && preEnrichedImage.startsWith('http')) {
+          if (await videoProvider.downloadVideo({ url: preEnrichedImage, outputPath: imgOut })) {
+            localImageUrl = resolveLocalUrl(imgOut);
           }
-          console.log(`[render-worker]   → Contextual image for "${scene.id}": ${imageUrl}`);
+        }
+        if (!localImageUrl) {
+          console.log(`[render-worker] Scene ${i + 1}/${plan.scenes.length} ("${scene.id}" / ${component}): Fetching contextual photo for "${searchQuery}"...`);
+          const imageResult = await videoProvider.fetchImageForScene({
+            sceneId: `${scene.id}-bg`,
+            query: searchQuery,
+            fallbackQuery,
+            workDir,
+          });
+          if (imageResult?.success) {
+            localImageUrl = resolveLocalUrl(imageResult.imagePath);
+          }
+        }
+
+        if (localImageUrl) {
+          scene.visual.data.imagePath = localImageUrl;
+          scene.visual.data.imageUrl = localImageUrl;
+          scene.visual.data.bgImageUrl = localImageUrl;
+          console.log(`[render-worker]   → Local contextual image for "${scene.id}": ${localImageUrl}`);
         } else {
-          console.log(`[render-worker]   → Scene "${scene.id}" (${component}): Clean vector diagram canvas (no photo match).`);
+          clearImageFields();
+          console.log(`[render-worker]   → Scene "${scene.id}" (${component}): Clean vector diagram canvas.`);
         }
       }
     }
   } catch (mediaErr) {
-    console.warn('[render-worker] Notice: Visual media acquisition encountered error, proceeding with visual renderer fallback:', mediaErr?.message || mediaErr);
+    console.warn('[render-worker] Notice: Visual media acquisition encountered error, clearing external URLs for safe vector fallback:', mediaErr?.message || mediaErr);
+    for (const scene of plan.scenes) {
+      if (!scene.visual?.data) continue;
+      for (const k of ['videoPath', 'videoUrl', 'bgVideoUrl', 'imagePath', 'imageUrl', 'bgImageUrl', 'previewImage']) {
+        const val = scene.visual.data[k];
+        if (typeof val === 'string' && !val.startsWith('http://127.0.0.1:')) {
+          delete scene.visual.data[k];
+        }
+      }
+    }
   }
-
-  // ── Step 2: Compile Timeline ───────────────────────────────────────────────
-  const { TimelineCompiler } = await import(pathToFileURL(resolve(ROOT_DIR, 'src/timing/timeline-compiler.js')).href);
-  const compiler = new TimelineCompiler();
-  const sceneAudioMap = new Map(sceneAudioList.map(item => [item.sceneId, item]));
-  const timeline = compiler.compile(plan, sceneAudioMap, planHash);
-
-  writeFileSync(join(workDir, 'timeline.json'), JSON.stringify(timeline, null, 2));
-  console.log(`[render-worker] Timeline compiled: ${timeline.totalFrames} frames = ${timeline.durationSeconds.toFixed(2)}s`);
 
   // ── Step 3: Render via Remotion ────────────────────────────────────────────
   const { renderVideo } = await import(pathToFileURL(resolve(ROOT_DIR, 'src/video/renderer.js')).href);

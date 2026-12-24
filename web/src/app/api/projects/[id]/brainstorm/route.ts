@@ -121,10 +121,9 @@ function generateFallbackSuggestions(query: string): BrainstormSuggestion[] {
  */
 async function callGeminiBrainstorm(prompt: string): Promise<BrainstormSuggestion[] | null> {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return null;
+  if (!apiKey || apiKey === "mock-gemini-key") return null;
 
-  const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  const { fetchGeminiGenerateContent } = await import("@/lib/gemini");
 
   const systemInstructions =
     "You are an expert educational video director for ReelFlow, producing 60-90 second vertical explainers with filmic clarity. " +
@@ -144,10 +143,15 @@ async function callGeminiBrainstorm(prompt: string): Promise<BrainstormSuggestio
     ]);
 
   try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(6500),
+    const res = await fetchGeminiGenerateContent({
+      label: "brainstorm",
+      apiKey,
+      defaultModel: "gemini-3.5-flash-lite",
+      primaryTimeoutMs: 5500,
+      fallbackTimeoutMs: 7500,
+      request: {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         contents: [
           {
@@ -159,10 +163,11 @@ async function callGeminiBrainstorm(prompt: string): Promise<BrainstormSuggestio
           temperature: 0.7,
           responseMimeType: "application/json",
         },
-      }),
+        }),
+      },
     });
 
-    if (!res.ok) return null;
+    if (!res) return null;
 
     const data = await res.json();
     const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();

@@ -182,7 +182,7 @@ export default function StoryboardReviewScreen({ projectId }: StoryboardReviewSc
               const fullStb = detailJson.data;
               if (fullStb?.content) {
                 // Apply to draft automatically so working copy is established
-                await fetch(`/api/projects/${projectId}/draft/apply`, {
+                const applyRes = await fetch(`/api/projects/${projectId}/draft/apply`, {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   credentials: "include",
@@ -192,6 +192,15 @@ export default function StoryboardReviewScreen({ projectId }: StoryboardReviewSc
                     expectedContentHash: fullStb.contentHash,
                   }),
                 });
+                if (applyRes.ok) {
+                  const applyJson = await applyRes.json().catch(() => null);
+                  if (applyJson?.data) {
+                    setDraft(applyJson.data);
+                    if (typeof applyJson.data.revision === "number") {
+                      setRevision(applyJson.data.revision);
+                    }
+                  }
+                }
                 setPlan(fullStb.content);
                 setActiveSceneId(fullStb.content.scenes[0].id);
               }

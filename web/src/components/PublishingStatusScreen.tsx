@@ -83,24 +83,27 @@ function PublishingStatusContent() {
         }
       }
 
-      // Fallback: If no query param or no intents yet, use sample binary search project from Stitch screen
-      setActiveIntent({
-        id: "pi_live_binary_search",
-        revision: 2,
-        projectId: projectParam || "p_binary_search",
-        projectTitle: "Understanding Binary Search",
-        state: "scheduled",
-        dueAt: new Date(Date.now() + 86400000).toISOString(),
-        scheduledTimezone: "Asia/Kolkata",
-        instagramUsername: "understanding.algorithms",
-        permalink: "https://www.instagram.com/reel/DCm49q0PxY1/",
-        error: "Graph API timed out during container upload stage (transient network barrier).",
-        createdAt: new Date().toISOString(),
-      });
+      if (isSimulatorMode) {
+        setActiveIntent({
+          id: "pi_sim_preview",
+          revision: 1,
+          projectId: projectParam || "demo",
+          projectTitle: "Simulator Preview",
+          state: "scheduled",
+          dueAt: new Date(Date.now() + 86400000).toISOString(),
+          scheduledTimezone: "Asia/Kolkata",
+          instagramUsername: "creator.preview",
+          permalink: null,
+          error: null,
+          createdAt: new Date().toISOString(),
+        });
+      } else {
+        setActiveIntent(null);
+      }
     } catch (err) {
       console.error("Failed to load publish intent:", err);
     }
-  }, [projectParam, intentParam]);
+  }, [projectParam, intentParam, isSimulatorMode]);
 
   useEffect(() => {
     Promise.resolve().then(() => loadPublishData());
@@ -111,11 +114,17 @@ function PublishingStatusContent() {
     if (!activeIntent) return;
     setIsCancelling(true);
     try {
-      if (activeIntent.id && !activeIntent.id.startsWith("pi_live_")) {
+      if (activeIntent.id && !activeIntent.id.startsWith("pi_sim_")) {
         const res = await fetch(`/api/publish-intents/${activeIntent.id}/cancel`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ expectedRevision: activeIntent.revision }),
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": `cancel-pub-${activeIntent.id}-${Date.now()}`,
+          },
+          credentials: "include",
+          body: JSON.stringify({
+            expectedRevision: activeIntent.revision,
+          }),
         });
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
@@ -139,25 +148,29 @@ function PublishingStatusContent() {
     if (!activeIntent) return;
     setIsRetrying(true);
     try {
-      if (activeIntent.id && !activeIntent.id.startsWith("pi_live_")) {
+      if (activeIntent.id && !activeIntent.id.startsWith("pi_sim_")) {
         const res = await fetch(`/api/publish-intents/${activeIntent.id}/retry`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ expectedRevision: activeIntent.revision }),
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": `retry-pub-${activeIntent.id}-${Date.now()}`,
+          },
+          credentials: "include",
+          body: JSON.stringify({
+            expectedRevision: activeIntent.revision,
+            confirm: true,
+          }),
         });
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
-          showToast(errData.message || "Failed to retry publication", "error");
+          showToast(errData.error?.message || errData.message || "Failed to retry publication", "error");
           setIsRetrying(false);
           return;
         }
       }
       setDeliveryState("in-progress");
       showToast("Publishing retry initiated in queue.");
-      setTimeout(() => {
-        setDeliveryState("published");
-        showToast("Reel published successfully!");
-      }, 3500);
+      await loadPublishData();
     } catch {
       showToast("Network error while retrying publish", "error");
     } finally {
@@ -165,8 +178,18 @@ function PublishingStatusContent() {
     }
   };
 
-  const projectTitle = activeIntent?.projectTitle || "Understanding Binary Search";
-  const igUsername = activeIntent?.instagramUsername || "understanding.algorithms";
+  const projectTitle = activeIntent?.projectTitle || (activeIntent ? `Project ${activeIntent.projectId}` : "Publishing Status");
+  const igUsername = activeIntent?.instagramUsername || "not-connected";
+  const publishProgressPct =
+    activeIntent?.state === "published"
+      ? 100
+      : activeIntent?.state === "submitting"
+        ? 85
+        : activeIntent?.state === "processing"
+          ? 55
+          : activeIntent?.state === "claimed"
+            ? 25
+            : 0;
 
   return (
     <div className="min-h-screen bg-[#151A17] text-[#F2F0E8] flex flex-col antialiased selection:bg-[#91B89A] selection:text-[#151A17]">
@@ -252,7 +275,7 @@ function PublishingStatusContent() {
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <h2 className="text-lg font-semibold text-[#F2F0E8]">{projectTitle}</h2>
                   <span className="text-xs font-mono px-2 py-0.5 rounded bg-[#181F1A] border border-[#27332C] text-[#A6ADA4]">
-                    9:16 Reel · 01:15
+                    9:16 Reel
                   </span>
                 </div>
                 <p className="text-xs text-[#A6ADA4] mt-1 flex items-center gap-1.5">
@@ -307,7 +330,9 @@ function PublishingStatusContent() {
                     <span className="text-xs font-medium text-[#A6ADA4] uppercase tracking-wider">Scheduled Delivery Time</span>
                     <p className="text-base font-semibold text-[#F2F0E8] flex items-center gap-2">
                       <span className="material-symbols-outlined text-[18px] text-[#91B89A]">schedule</span>
-                      Tomorrow at 18:00 (Asia/Kolkata)
+                      {activeIntent?.dueAt
+                        ? `${new Date(activeIntent.dueAt).toLocaleString()} (${activeIntent.scheduledTimezone || "UTC"})`
+                        : "Scheduled time pending"}
                     </p>
                     <p className="text-xs text-[#6D756C]">Auto-dispatch initiates ~5 minutes prior to upload window</p>
                   </div>
@@ -332,10 +357,15 @@ function PublishingStatusContent() {
                       <span className="material-symbols-outlined text-[#91B89A] animate-spin">refresh</span>
                       <span className="text-sm font-semibold text-[#F2F0E8]">Submitting to Instagram Graph API…</span>
                     </div>
-                    <span className="text-xs font-mono text-[#91B89A]">Step 4 of 5 (Container Upload)</span>
+                    <span className="text-xs font-mono text-[#91B89A]">
+                      {activeIntent?.state ? `${activeIntent.state} (${publishProgressPct}%)` : `${publishProgressPct}%`}
+                    </span>
                   </div>
                   <div className="w-full bg-[#151A17] h-2 rounded-full overflow-hidden border border-[#27332C]">
-                    <div className="bg-[#91B89A] h-full w-4/5 animate-pulse rounded-full"></div>
+                    <div
+                      className="bg-[#91B89A] h-full rounded-full transition-all duration-300"
+                      style={{ width: `${publishProgressPct}%` }}
+                    ></div>
                   </div>
                   <p className="text-xs text-[#A6ADA4]">
                     Media container created and verified. Passing submission barrier to confirm live permalink.
@@ -354,7 +384,9 @@ function PublishingStatusContent() {
                       Confirmed on Meta Graph API
                     </div>
                     <p className="text-base font-semibold text-[#F2F0E8]">Your Reel is live on Instagram</p>
-                    <p className="text-xs text-[#A6ADA4]">Published to @{igUsername} · Video ID vid_9a12b4</p>
+                    <p className="text-xs text-[#A6ADA4]">
+                      Published to @{igUsername}{activeIntent?.id ? ` · Intent ${activeIntent.id}` : ""}
+                    </p>
                   </div>
                   <div className="flex items-center gap-2.5">
                     <a
@@ -417,7 +449,7 @@ function PublishingStatusContent() {
                   </p>
                 </div>
                 <Link
-                  href={`/projects/${activeIntent?.projectId || "p_binary_search"}/export`}
+                  href={activeIntent?.projectId ? `/projects/${activeIntent.projectId}/export` : "/dashboard"}
                   className="px-4 py-2 rounded-lg bg-[#91B89A] hover:bg-[#A3CAA9] text-[#151A17] font-semibold text-xs transition-colors flex items-center gap-1.5 self-start sm:self-auto"
                 >
                   <span className="material-symbols-outlined text-[16px]">calendar_add_on</span>

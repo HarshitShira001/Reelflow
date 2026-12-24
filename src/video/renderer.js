@@ -58,7 +58,10 @@ async function getBundle() {
   _bundleCache = await bundle({
     entryPoint: COMPOSITION_ENTRY,
     onProgress: (progress) => {
-      if (progress % 20 === 0) logger.stage('RENDER', `Bundle progress: ${progress}%`);
+      if (progress % 20 === 0 || progress === 100) {
+        console.log(`[BUNDLE_PROGRESS] ${progress}`);
+        logger.stage('RENDER', `Bundle progress: ${progress}%`);
+      }
     },
   });
 
@@ -132,6 +135,8 @@ export async function renderVideo({ timeline, plan, outputPath, renderConfigPath
   // Override dimensions from timeline
   const renderStart = Date.now();
   let lastProgress = 0;
+  let lastEmittedPct = -1;
+  let lastEmitTimeMs = 0;
 
   await renderMedia({
     composition: {
@@ -150,7 +155,12 @@ export async function renderVideo({ timeline, plan, outputPath, renderConfigPath
     port: renderPort,
     onProgress: ({ progress, renderedFrames }) => {
       const pct = Math.round(progress * 100);
-      console.log(`[REMOTION_PROGRESS] ${pct} ${renderedFrames} ${totalFrames}`);
+      const nowMs = Date.now();
+      if (pct !== lastEmittedPct || renderedFrames >= totalFrames || nowMs - lastEmitTimeMs >= 300) {
+        console.log(`[REMOTION_PROGRESS] ${pct} ${renderedFrames} ${totalFrames}`);
+        lastEmittedPct = pct;
+        lastEmitTimeMs = nowMs;
+      }
       if (pct >= lastProgress + 10) {
         logger.stage('RENDER', `Progress: ${pct}% (${renderedFrames}/${totalFrames} frames)`);
         lastProgress = pct;

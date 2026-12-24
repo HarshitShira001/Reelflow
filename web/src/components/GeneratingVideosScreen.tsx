@@ -23,19 +23,24 @@ import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import AppNav from "@/components/AppNav";
-import { formatSeconds, requestDownloadGrant } from "@/lib/ui-format";
+import { downloadMediaAsset, formatSeconds } from "@/lib/ui-format";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 interface JobProgress {
   stage?: string;
   renderPercent?: number | null;
+  overallPercent?: number | null;
   completedScenes?: number | null;
   totalScenes?: number | null;
   currentScene?: number | null;
+  currentSceneTitle?: string | null;
   currentFrame?: number | null;
   renderedFrames?: number | null;
   totalFrames?: number | null;
+  statusDetail?: string | null;
+  stageStartedAt?: Record<string, string> | null;
+  stageDurationsMs?: Record<string, number> | null;
 }
 
 interface JobDocView {
@@ -148,7 +153,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
   const [playerProgress, setPlayerProgress] = useState(0);
   const [currentTimeSeconds, setCurrentTimeSeconds] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
-  const [showCaptions, setShowCaptions] = useState(true);
+  const [showCaptions, setShowCaptions] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const playerContainerRef = useRef<HTMLDivElement | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -156,12 +161,24 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
   const [streamDuration, setStreamDuration] = useState<number | null>(null);
   const [approving, setApproving] = useState(false);
   const [captionPhrases, setCaptionPhrases] = useState<Array<{ id: string; text: string; startSec: number; endSec: number }>>([]);
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  // Load actual spoken captions when video is ready
+  // Live 1s clock while generation is running so elapsed/ETA calculations update smoothly
   useEffect(() => {
+    if (studioState !== "inprogress" && studioState !== "revision") return;
+    const id = setInterval(() => setNowTickMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [studioState]);
+
+  // Load actual spoken captions only once video is ready_for_review or approved
+  useEffect(() => {
+    const isVideoReady =
+      video?.state === "ready_for_review" ||
+      video?.state === "approved" ||
+      job?.state === "succeeded";
     const vidId = video?.id || (job?.result?.videoId ? job.result.videoId : null);
-    if (!vidId) return;
+    if (!vidId || !isVideoReady) return;
 
     let unmounted = false;
     fetch(`/api/videos/${vidId}/captions`, { credentials: "include" })
@@ -192,7 +209,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
     return () => {
       unmounted = true;
     };
-  }, [video?.id, job?.result?.videoId]);
+  }, [video?.id, video?.state, job?.state, job?.result?.videoId]);
 
   // ── 1. Load Project and Draft Data ──────────────────────────────────────────
   useEffect(() => {
@@ -374,15 +391,25 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
 
     setCancelling(true);
     try {
-      const res = await fetch(`/api/jobs/${currentJobId}/cancel`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": `cancel-${currentJobId}-${Date.now()}`,
-        },
-        credentials: "include",
-        body: JSON.stringify({ expectedRevision: job?.revision ?? 1 }),
-      });
+      const attemptCancel = async (rev: number) =>
+        fetch(`/api/jobs/${currentJobId}/cancel`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": `cancel-${currentJobId}-${Date.now()}`,
+          },
+          credentials: "include",
+          body: JSON.stringify({ expectedRevision: rev }),
+        });
+
+      let res = await attemptCancel(job?.revision ?? 1);
+      if (res.status === 409) {
+        const errBody = await res.json().catch(() => null);
+        const currentRev = errBody?.error?.details?.currentRevision ?? errBody?.details?.currentRevision;
+        if (typeof currentRev === "number") {
+          res = await attemptCancel(currentRev);
+        }
+      }
       setShowCancelModal(false);
       if (res.ok) {
         setStudioState("failed");
@@ -441,9 +468,19 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
 
     setDownloading(true);
     try {
-      const grant = await requestDownloadGrant(assetId);
-      if (grant.bytes) setVideoBytes(grant.bytes);
-      if (grant.url) window.open(grant.url, "_blank");
+      const rawTitle =
+        (project?.title && project.title !== "undefined" && project.title !== "Untitled video"
+          ? project.title
+          : project?.name) ||
+        draft?.topic ||
+        "reelflow_video";
+      const safeName =
+        rawTitle
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "_")
+          .replace(/^_+|_+$/g, "") || "reelflow_video";
+      const downloaded = await downloadMediaAsset(assetId, `${safeName}_1080x1920.mp4`);
+      if (downloaded.bytes) setVideoBytes(downloaded.bytes);
     } catch (e) {
       console.error("Download failed:", e);
     } finally {
@@ -544,24 +581,32 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
         if (json?.data?.jobId) {
           setCurrentJobId(json.data.jobId);
         }
+        setStudioState("inprogress");
+      } else {
+        const errJson = await res.json().catch(() => null);
+        console.warn("Regenerate rejected:", errJson?.error?.message || res.status);
       }
     } catch (err) {
       console.warn("Regenerate notice:", err);
     } finally {
       setRegenerating(false);
-      setStudioState("inprogress");
     }
   };
 
   // ── 8. Dynamic Calculations & Derived Values ───────────────────────────────
+  const resolvedProjectName =
+    (project?.title && project.title !== "undefined" && project.title !== "Untitled video")
+      ? project.title
+      : (project?.name && project.name !== "undefined" && project.name !== "Untitled video")
+        ? project.name
+        : "";
   const projectTitle =
-    (project?.name && project.name !== "undefined" && project.name !== "Untitled video")
-      ? project.name
-      : (draft?.topic && draft.topic.trim())
-        ? draft.topic.trim()
-        : (storyboard?.title && storyboard.title !== "undefined")
-          ? storyboard.title
-          : "Educational Explainer";
+    resolvedProjectName ||
+    (draft?.topic && draft.topic.trim()
+      ? draft.topic.trim()
+      : storyboard?.title && storyboard.title !== "undefined"
+        ? storyboard.title
+        : "Educational Explainer");
   const voiceName = video?.voice?.label || draft?.voicePreset || "Narrator Voice";
   const draftPlanScenes = (draft as (DraftView & { editablePlan?: { scenes?: StoryboardScene[] } }) | null)?.editablePlan?.scenes;
   const rawScenes =
@@ -572,17 +617,21 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
         : (draftPlanScenes && draftPlanScenes.length > 0)
           ? draftPlanScenes
           : [];
-  const totalScenes = rawScenes.length > 0 ? rawScenes.length : 5;
+  const totalScenes: number | null =
+    rawScenes.length > 0
+      ? rawScenes.length
+      : (job?.progress?.totalScenes ?? null);
 
   // Real video specifications derived from MongoDB VideoDoc, job, and media grant
-  const realDurationSeconds =
-    video?.durationSeconds ||
-    job?.result?.durationSeconds ||
-    streamDuration ||
-    (captionPhrases.length > 0 ? captionPhrases[captionPhrases.length - 1].endSec : null) ||
-    63;
+  const realDurationSeconds: number | null =
+    video?.durationSeconds ??
+    job?.result?.durationSeconds ??
+    streamDuration ??
+    (captionPhrases.length > 0 ? captionPhrases[captionPhrases.length - 1].endSec : null) ??
+    null;
 
   const durationDisplay = (() => {
+    if (!realDurationSeconds || realDurationSeconds <= 0) return "—";
     const mins = Math.floor(realDurationSeconds / 60);
     const secs = Math.round(realDurationSeconds % 60);
     return mins > 0 ? `${mins} min ${secs.toString().padStart(2, "0")} sec` : `${secs} sec`;
@@ -592,12 +641,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
     if (videoBytes && videoBytes > 0) {
       return `${(videoBytes / (1024 * 1024)).toFixed(1)} MB (H.264)`;
     }
-    if (realDurationSeconds) {
-      // Standard Remotion vertical 1080x1920 60fps MP4 export (~460 KB/sec)
-      const mb = ((realDurationSeconds * 460000) / (1024 * 1024)).toFixed(1);
-      return `${mb} MB (H.264)`;
-    }
-    return "3.5 MB (H.264)";
+    return "—";
   })();
 
   const audioFormatDisplay = (() => {
@@ -605,58 +649,97 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
     return preset ? `48kHz · ${preset}` : "48kHz · Stereo AAC";
   })();
 
-  // Pipeline Stage calculation
+  // Real pipeline stage calculation (never fake Stage 4 before job loads)
   const stageOrder = ["queued", "speech", "compile", "render", "validate"];
-  const rawStage = job?.stage || (job?.state === "succeeded" ? "validate" : "render");
+  const rawStage = !job
+    ? "queued"
+    : job.state === "succeeded"
+      ? "validate"
+      : job.state === "queued"
+        ? "queued"
+        : job.stage || "queued";
   const normalizedStage =
     rawStage === "planning" ? "queued" : rawStage === "finalize" ? "validate" : rawStage;
-  const currentStageIndex = stageOrder.indexOf(normalizedStage) !== -1 ? stageOrder.indexOf(normalizedStage) : 3;
+  const currentStageIndex = stageOrder.indexOf(normalizedStage) !== -1 ? stageOrder.indexOf(normalizedStage) : 0;
 
-  // Overall percentage
-  const overallPercent =
-    job?.progress?.renderPercent != null
-      ? job.progress.renderPercent
-      : job?.state === "succeeded"
-        ? 100
-        : currentStageIndex === 0
-          ? 12
-          : currentStageIndex === 1
-            ? 35
-            : currentStageIndex === 2
-              ? 55
-              : currentStageIndex === 3
-                ? 62
-                : 92;
+  // Real overall percentage from backend progress (zero fake jumps)
+  const overallPercent: number = (() => {
+    if (job?.state === "succeeded") return 100;
+    if (job?.progress?.overallPercent != null) {
+      return Math.max(0, Math.min(100, Math.round(job.progress.overallPercent)));
+    }
+    if (job?.stage === "render" && job?.progress?.renderPercent != null) {
+      return 30 + Math.round((Math.max(0, Math.min(100, job.progress.renderPercent)) / 100) * 62);
+    }
+    if (job?.stage === "speech" && job?.progress?.completedScenes != null && totalScenes && totalScenes > 0) {
+      return 5 + Math.round((job.progress.completedScenes / totalScenes) * 20);
+    }
+    return 0;
+  })();
 
-  // Active scene and frame counts
-  const currentSceneNumber =
-    job?.progress?.completedScenes != null
-      ? Math.min(totalScenes, job.progress.completedScenes + 1)
-      : Math.min(totalScenes, Math.max(1, Math.round((currentStageIndex / 4) * totalScenes)));
-  const currentScene = rawScenes[currentSceneNumber - 1];
-  const currentSceneTitle = currentScene?.title || `Scene ${currentSceneNumber}`;
-  const currentSceneNarration =
-    currentScene?.narration ||
-    currentScene?.script ||
-    "Synthesizing scene narration and diagram visual elements...";
+  const renderPercent: number =
+    job?.state === "succeeded"
+      ? 100
+      : job?.progress?.renderPercent != null
+        ? Math.max(0, Math.min(100, Math.round(job.progress.renderPercent)))
+        : 0;
 
-  const totalFrames = job?.progress?.totalFrames || Math.max(1800, totalScenes * 350);
-  const currentFrame =
-    job?.progress?.renderedFrames != null
-      ? job.progress.renderedFrames
-      : Math.round((totalFrames * overallPercent) / 100);
+  // Active scene and real frame counts
+  const completedScenesCount = job?.progress?.completedScenes ?? 0;
+  const currentSceneNumber: number | null = (() => {
+    if (job?.progress?.currentScene != null) {
+      return totalScenes
+        ? Math.max(1, Math.min(totalScenes, job.progress.currentScene))
+        : Math.max(1, job.progress.currentScene);
+    }
+    if (job?.stage === "speech" && totalScenes && totalScenes > 0) {
+      return Math.min(totalScenes, completedScenesCount + 1);
+    }
+    if (rawScenes.length > 0) return 1;
+    return null;
+  })();
 
-  // Time estimates
-  const estRemaining =
-    overallPercent >= 95
-      ? "00:15"
-      : overallPercent >= 75
-        ? "00:45"
-        : overallPercent >= 50
-          ? "01:20"
-          : overallPercent >= 25
-            ? "01:45"
-            : "02:30";
+  const currentScene = currentSceneNumber ? rawScenes[currentSceneNumber - 1] : undefined;
+  const currentSceneTitle =
+    job?.progress?.currentSceneTitle ||
+    currentScene?.title ||
+    (currentSceneNumber ? `Scene ${currentSceneNumber}` : "Preparing scenes");
+  const currentSceneScript = currentScene?.narration || currentScene?.script || null;
+
+  const totalFrames: number | null = job?.progress?.totalFrames ?? null;
+  const currentFrame: number | null = job?.progress?.renderedFrames ?? null;
+
+  // Real ETA from measured elapsed time and actual progress rate
+  const estRemaining = (() => {
+    if (!job || job.state === "queued") return "Waiting to start";
+    if (job.state === "succeeded") return "00:00";
+    if (overallPercent >= 99) return "< 5s";
+    const createdMs = job.createdAt ? new Date(job.createdAt).getTime() : 0;
+    const elapsedSec = createdMs > 0 ? Math.max(0, (nowTickMs - createdMs) / 1000) : 0;
+    if (overallPercent < 5 || elapsedSec < 3) return "Estimating...";
+    const remSec = Math.max(1, Math.round(elapsedSec * ((100 - overallPercent) / overallPercent)));
+    return `~${formatSeconds(remSec)}`;
+  })();
+
+  const formatStageDuration = (stageKey: string): string => {
+    const ms = job?.progress?.stageDurationsMs?.[stageKey];
+    if (typeof ms !== "number" || ms < 0) return "Done";
+    if (ms < 1000) return "Done (<1s)";
+    const totalSec = Math.round(ms / 1000);
+    if (totalSec < 60) return `Done (${totalSec}s)`;
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `Done (${m}m ${s}s)`;
+  };
+
+  const activeStageBadgeText = (() => {
+    if (!job) return "Loading status...";
+    if (job.state === "queued") return "Queued (Stage 1 of 5)";
+    if (currentStageIndex === 1) return "Narrating (Stage 2 of 5)";
+    if (currentStageIndex === 2) return "Timing (Stage 3 of 5)";
+    if (currentStageIndex === 3) return "Rendering (Stage 4 of 5)";
+    return "Validating (Stage 5 of 5)";
+  })();
 
   // Stage status checkers
   const getStageStatus = (stageIdx: number): "done" | "active" | "waiting" => {
@@ -759,8 +842,8 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                 : studioState === "failed"
                   ? "Generation Failed"
                   : studioState === "revision"
-                    ? "Revising (Scene 4)"
-                    : `Rendering (Stage ${currentStageIndex + 1} of 5)`}
+                    ? `Revising${currentSceneNumber ? ` (Scene ${currentSceneNumber})` : ""}`
+                    : activeStageBadgeText}
             </span>
           </div>
         }
@@ -802,7 +885,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                   </span>
                   <span className="px-2.5 py-1 rounded bg-[#1d5238]/30 border border-[#9bd3b0]/30 text-xs text-[#9bd3b0] flex items-center gap-1.5 font-medium">
                     <span className="material-symbols-outlined text-[14px] animate-spin">progress_activity</span>
-                    <span>Rendering (Stage {currentStageIndex + 1} of 5)</span>
+                    <span>{activeStageBadgeText}</span>
                   </span>
                 </div>
               </div>
@@ -812,23 +895,23 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                 <div className="flex items-center justify-between pb-3 mb-3 border-b border-[#404945]/30">
                   <h2 className="text-lg font-medium text-[#e1e3df]">Generation Progress</h2>
                   <span className="font-mono text-xs text-[#89938e] tracking-wider">
-                    EST. REMAINING: ~{estRemaining}
+                    EST. REMAINING: {estRemaining}
                   </span>
                 </div>
 
-                {/* Overall Frame Bar */}
+                {/* Overall Pipeline Bar */}
                 <div className="mb-4">
-                  <div className="flex justify-between items-center text-xs mb-1.5">
-                    <span className="text-[#e1e3df] font-medium flex items-center gap-1.5">
-                      <span className="material-symbols-outlined text-[16px] text-[#ffc665]">animation</span>
-                      Overall Rendering: Frame synthesis
+                  <div className="flex justify-between items-center text-xs mb-1.5 gap-2">
+                    <span className="text-[#e1e3df] font-medium flex items-center gap-1.5 truncate">
+                      <span className="material-symbols-outlined text-[16px] text-[#ffc665] shrink-0">animation</span>
+                      <span className="truncate">{job?.progress?.statusDetail || "Overall Pipeline Progress"}</span>
                     </span>
-                    <span className="font-semibold text-[#ffc665]">{overallPercent}% complete</span>
+                    <span className="font-semibold text-[#ffc665] shrink-0">{overallPercent}% complete</span>
                   </div>
                   <div className="w-full h-2 bg-[#282b28] rounded-full overflow-hidden">
                     <div
                       className="bg-gradient-to-r from-[#e5a93c] to-[#ffc665] h-full rounded-full transition-all duration-300 ease-out"
-                      style={{ width: `${Math.max(4, overallPercent)}%` }}
+                      style={{ width: `${overallPercent}%` }}
                     ></div>
                   </div>
                 </div>
@@ -838,34 +921,44 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                   {[
                     {
                       title: "1. Preparing scenes",
-                      doneLabel: "Done (12s)",
-                      activeLabel: "In Progress",
-                      desc: `Asset extraction and layer geometry compiled for ${totalScenes} scenes.`,
+                      doneLabel: formatStageDuration("queued"),
+                      activeLabel: !job ? "Loading" : job.state === "queued" ? "Queued" : "Preparing",
+                      desc: totalScenes
+                        ? `Validating storyboard and ${totalScenes} scenes.`
+                        : "Validating storyboard scenes.",
                     },
                     {
                       title: "2. Creating narration",
-                      doneLabel: "Done (24s)",
-                      activeLabel: "In Progress",
-                      desc: `Voice track '${voiceName}' generated at 1.05x pacing.`,
+                      doneLabel: formatStageDuration("speech"),
+                      activeLabel:
+                        totalScenes && job?.progress?.completedScenes != null
+                          ? `In Progress (${completedScenesCount}/${totalScenes} scenes)`
+                          : "In Progress",
+                      desc: `Voice track '${voiceName}'.`,
                     },
                     {
                       title: "3. Timing visuals & captions",
-                      doneLabel: "Done (18s)",
-                      activeLabel: "In Progress",
-                      desc: "Phoneme alignment, word-level timestamps, and subtitle card sync.",
+                      doneLabel: formatStageDuration("compile"),
+                      activeLabel: "Compiling",
+                      desc: totalFrames
+                        ? `Timeline compiled (${totalFrames.toLocaleString()} frames) with word-level caption sync.`
+                        : "Word-level timestamps, subtitle sync, and visual media resolution.",
                     },
                     {
                       title: "4. Rendering video",
-                      doneLabel: "Done (35s)",
-                      activeLabel: `In Progress (${overallPercent}%)`,
-                      desc: "Compositing motion graphics, depth layers & color pass.",
+                      doneLabel: formatStageDuration("render"),
+                      activeLabel: `In Progress (${renderPercent}%)`,
+                      desc:
+                        totalFrames != null && currentFrame != null
+                          ? `Compositing frames: ${currentFrame.toLocaleString()} / ${totalFrames.toLocaleString()} (${renderPercent}%).`
+                          : "Compositing motion graphics, visual backdrops & audio pass.",
                       showActiveNode: true,
                     },
                     {
                       title: "5. Checking output",
-                      doneLabel: "Done",
+                      doneLabel: formatStageDuration("validate"),
                       activeLabel: "Validating",
-                      desc: "Automated video bit-rate, audio loudness normalization & safety verification.",
+                      desc: "Automated video integrity, duration, and asset verification.",
                       mutedTitleWhenIdle: true,
                     },
                   ].map((stageItem, idx) => {
@@ -929,7 +1022,9 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                             <div className="mt-2 text-xs text-[#bfc9c3] flex items-center gap-2">
                               <span className="inline-block w-1.5 h-1.5 rounded-full bg-[#ffc665] animate-pulse"></span>
                               <span>
-                                Active node: Rendering scene {currentSceneNumber} of {totalScenes} — {currentSceneTitle}
+                                {currentSceneNumber && totalScenes
+                                  ? `Active node: Rendering scene ${currentSceneNumber} of ${totalScenes} — ${currentSceneTitle}`
+                                  : job?.progress?.statusDetail || "Preparing render pipeline..."}
                               </span>
                             </div>
                           )}
@@ -941,7 +1036,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
 
                 <p className="text-xs text-[#89938e] mt-4 flex items-center gap-1.5">
                   <span className="material-symbols-outlined text-[15px]">info</span>
-                  <span>Usually around 5 minutes — you can leave and come back without losing progress.</span>
+                  <span>Processing runs in the background — you can leave and come back without losing progress.</span>
                 </p>
               </section>
 
@@ -977,7 +1072,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                   <span>Cancel generation</span>
                 </button>
                 <span className="font-mono text-[11px] text-[#89938e]">
-                  RENDER-JOB-ID: {currentJobId || "vid-pending-slot"}
+                  RENDER-JOB-ID: {currentJobId || "Pending"}
                 </span>
               </div>
             </section>
@@ -1015,41 +1110,85 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                   {/* Top Canvas Overlay Status */}
                   <div className="relative z-10 flex justify-between items-center">
                     <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-[#282b28]/90 text-[#bfc9c3] border border-[#404945]/40">
-                      SCENE {currentSceneNumber.toString().padStart(2, "0")} / {totalScenes.toString().padStart(2, "0")}
+                      {currentSceneNumber && totalScenes
+                        ? `SCENE ${currentSceneNumber.toString().padStart(2, "0")} / ${totalScenes.toString().padStart(2, "0")}`
+                        : "PREPARING"}
                     </span>
                     <span className="flex items-center gap-1 text-[11px] font-mono text-[#ffc665] px-2 py-0.5 rounded bg-[#e5a93c]/20 border border-[#ffc665]/40">
                       <span className="material-symbols-outlined text-[13px] animate-spin">refresh</span>
-                      RENDERING
+                      {currentStageIndex === 0
+                        ? "QUEUED"
+                        : currentStageIndex === 1
+                          ? "NARRATION"
+                          : currentStageIndex === 2
+                            ? "TIMING"
+                            : currentStageIndex === 3
+                              ? "RENDERING"
+                              : "CHECKING"}
                     </span>
                   </div>
 
-                  {/* Central Canvas Status Skeleton */}
+                  {/* Central Canvas Status */}
                   <div className="relative z-10 text-center my-auto flex flex-col items-center">
                     <div className="w-12 h-12 rounded-full bg-[#1d201e]/90 border border-[#404945]/60 flex items-center justify-center text-[#ffc665] mb-3 shadow-md">
                       <span className="material-symbols-outlined text-[24px] animate-spin">hourglass_top</span>
                     </div>
                     <h3 className="text-sm font-medium text-[#e1e3df]">
-                      Rendering scene {currentSceneNumber} of {totalScenes}
+                      {currentStageIndex === 3
+                        ? currentSceneNumber && totalScenes
+                          ? `Rendering scene ${currentSceneNumber} of ${totalScenes}`
+                          : "Rendering video"
+                        : currentStageIndex === 1
+                          ? currentSceneNumber && totalScenes
+                            ? `Creating narration (scene ${currentSceneNumber} of ${totalScenes})`
+                            : "Creating narration"
+                          : currentStageIndex === 2
+                            ? "Timing visuals & captions"
+                            : currentStageIndex === 4
+                              ? "Checking final output"
+                              : job?.state === "queued"
+                                ? "Queued for processing"
+                                : "Preparing scenes"}
                     </h3>
                     <p className="text-xs text-[#89938e] mt-1 max-w-[210px] line-clamp-2">
                       {currentSceneTitle}
                     </p>
-                    {/* Mini frame progress bar */}
-                    <div className="w-44 h-1.5 bg-[#282b28] rounded-full overflow-hidden mt-3">
-                      <div
-                        className="bg-[#ffc665] h-full rounded-full animate-pulse"
-                        style={{ width: `${Math.max(10, overallPercent)}%` }}
-                      ></div>
-                    </div>
-                    <span className="font-mono text-[10px] text-[#89938e] mt-1">
-                      {currentFrame.toLocaleString()} / {totalFrames.toLocaleString()} frames
-                    </span>
+                    {/* Real stage-accurate mini progress bar */}
+                    {(() => {
+                      const miniPct =
+                        currentStageIndex === 3
+                          ? renderPercent
+                          : currentStageIndex === 1 && totalScenes && totalScenes > 0
+                            ? Math.round((completedScenesCount / totalScenes) * 100)
+                            : overallPercent;
+                      const miniLabel =
+                        currentStageIndex === 3 && totalFrames != null
+                          ? `${(currentFrame ?? 0).toLocaleString()} / ${totalFrames.toLocaleString()} frames (${renderPercent}%)`
+                          : currentStageIndex === 1 && totalScenes != null
+                            ? `${completedScenesCount} / ${totalScenes} scenes narrated`
+                            : `${overallPercent}% overall progress`;
+                      return (
+                        <>
+                          <div className="w-44 h-1.5 bg-[#282b28] rounded-full overflow-hidden mt-3">
+                            <div
+                              className="bg-[#ffc665] h-full rounded-full transition-all duration-300"
+                              style={{ width: `${miniPct}%` }}
+                            ></div>
+                          </div>
+                          <span className="font-mono text-[10px] text-[#89938e] mt-1">
+                            {miniLabel}
+                          </span>
+                        </>
+                      );
+                    })()}
                   </div>
 
-                  {/* Bottom Subtitle Watermark Placeholder */}
+                  {/* Bottom Scene Narration / Live Status */}
                   <div className="relative z-10 bg-[#0c0f0d]/90 border border-[#404945]/40 rounded-lg p-2.5 text-center">
                     <p className="text-xs text-[#e1e3df] font-medium line-clamp-2 leading-relaxed">
-                      &ldquo;{currentSceneNarration}&rdquo;
+                      {currentSceneScript
+                        ? `“${currentSceneScript}”`
+                        : (job?.progress?.statusDetail || "Loading scene details...")}
                     </p>
                   </div>
                 </div>
@@ -1207,7 +1346,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                     </span>
                     Rendered &amp; Ready
                   </span>
-                  <span className="font-mono text-[11px] text-[#89938e]">{formatSeconds(realDurationSeconds)}</span>
+                  <span className="font-mono text-[11px] text-[#89938e]">{realDurationSeconds ? formatSeconds(realDurationSeconds) : "—"}</span>
                 </div>
 
                 {/* Vertical Player Container */}
@@ -1369,7 +1508,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                           </span>
                         </button>
                         <span className="font-mono text-[11px] text-[#89938e]">
-                          {formatSeconds(currentTimeSeconds)} / {formatSeconds(realDurationSeconds)}
+                          {formatSeconds(currentTimeSeconds)} / {realDurationSeconds ? formatSeconds(realDurationSeconds) : "—"}
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
@@ -1447,8 +1586,8 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
 
                   {/* Diagnostic info box */}
                   <div className="mt-4 p-3 rounded-lg bg-[#0c0f0d] border border-[#404945]/40 text-xs flex flex-wrap items-center justify-between gap-2 font-mono text-[#89938e]">
-                    <span>ERROR ID: {job?.errorCode || job?.error?.code || "gen-702e-pv"}</span>
-                    <span>FAIL_STAGE: {job?.stage || "render_pipeline"}</span>
+                    <span>ERROR ID: {job?.errorCode || job?.error?.code || "GENERATION_FAILED"}</span>
+                    <span>FAIL_STAGE: {job?.stage || "unknown"}</span>
                     <span>JOB_REV: {job?.revision ?? 1}</span>
                   </div>
 
@@ -1463,7 +1602,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                       <span className="material-symbols-outlined text-[17px]">
                         {retrying ? "progress_activity" : "refresh"}
                       </span>
-                      <span>{retrying ? "Retrying..." : "Try again (resume from stage 4)"}</span>
+                      <span>{retrying ? "Retrying..." : "Try again"}</span>
                     </button>
                     <Link
                       href={`/projects/${projectId}/storyboard`}
@@ -1474,7 +1613,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                     </Link>
                     <button
                       type="button"
-                      onClick={() => alert(`Support ticket initiated for Job ${currentJobId || "gen-702e-pv"}`)}
+                      onClick={() => alert(`Support ticket initiated for Job ${currentJobId || projectId}`)}
                       className="px-3.5 py-2.5 rounded-lg text-[#89938e] hover:text-[#e1e3df] text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <span className="material-symbols-outlined text-[16px]">support_agent</span>
@@ -1489,7 +1628,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
             <section aria-label="Safe Work Assets" className="bg-[#191c1a] border border-[#2e3530] rounded-xl p-5 shadow-sm">
               <h2 className="text-base font-medium text-[#e1e3df] mb-1">Preserved Workspace Assets</h2>
               <p className="text-xs text-[#bfc9c3] mb-4">
-                The following components are fully preserved and cached for immediate recovery:
+                The following components are preserved for recovery:
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div className="p-3 rounded-lg bg-[#1d201e] border border-[#404945]/30 flex items-start gap-2.5">
@@ -1502,7 +1641,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                   <div>
                     <strong className="text-[#e1e3df] block font-medium">Storyboard Scenes</strong>
                     <span className="text-[#bfc9c3] text-[11px]">
-                      All {totalScenes} prompt setups &amp; layouts intact
+                      {totalScenes ? `All ${totalScenes} prompt setups & layouts intact` : "Approved storyboard preserved"}
                     </span>
                   </div>
                 </div>
@@ -1515,7 +1654,11 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                   </span>
                   <div>
                     <strong className="text-[#e1e3df] block font-medium">Voiceover Audio</strong>
-                    <span className="text-[#bfc9c3] text-[11px]">Full narration file saved (1:14)</span>
+                    <span className="text-[#bfc9c3] text-[11px]">
+                      {totalScenes
+                        ? `${completedScenesCount}/${totalScenes} scene voice tracks processed`
+                        : "Speech assets stored"}
+                    </span>
                   </div>
                 </div>
                 <div className="p-3 rounded-lg bg-[#1d201e] border border-[#404945]/30 flex items-start gap-2.5">
@@ -1549,7 +1692,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                   Rendering your requested changes
                 </h1>
                 <p className="text-sm text-[#bfc9c3] max-w-xl leading-relaxed">
-                  We are updating scene labels while preserving previous voiceover tracks and timing layers.
+                  We are updating your video while preserving unchanged assets and timing layers.
                 </p>
 
                 {/* Active Revision Badge Note */}
@@ -1558,21 +1701,29 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                     change_circle
                   </span>
                   <div className="text-xs">
-                    <span className="text-[#e1e3df] font-medium block">Active revision note:</span>
+                    <span className="text-[#e1e3df] font-medium block">Active revision status:</span>
                     <p className="text-[#bfc9c3] mt-0.5">
-                      &ldquo;Updating scene labels and subtitle timing. Narration and background pacing unchanged.&rdquo;
+                      {job?.progress?.statusDetail || "Processing video revision job..."}
                     </p>
                   </div>
                 </div>
 
-                {/* Secondary Progress Bar */}
+                {/* Real Revision Progress Bar */}
                 <div className="mt-4">
-                  <div className="flex justify-between items-center text-xs mb-1.5">
-                    <span className="text-[#e1e3df] font-medium">Patch compilation: Scene 4 of 7</span>
-                    <span className="font-semibold text-[#ffc665]">84% complete</span>
+                  <div className="flex justify-between items-center text-xs mb-1.5 gap-2">
+                    <span className="text-[#e1e3df] font-medium truncate">
+                      {job?.progress?.statusDetail ||
+                        (currentSceneNumber && totalScenes
+                          ? `Processing scene ${currentSceneNumber} of ${totalScenes}`
+                          : "Compiling revision...")}
+                    </span>
+                    <span className="font-semibold text-[#ffc665] shrink-0">{overallPercent}% complete</span>
                   </div>
                   <div className="w-full h-2 bg-[#282b28] rounded-full overflow-hidden">
-                    <div className="bg-[#e5a93c] h-full rounded-full transition-all duration-300 w-[84%]"></div>
+                    <div
+                      className="bg-[#e5a93c] h-full rounded-full transition-all duration-300"
+                      style={{ width: `${overallPercent}%` }}
+                    ></div>
                   </div>
                 </div>
               </div>
@@ -1583,7 +1734,11 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                   <span className="material-symbols-outlined text-[#89938e] text-[22px]">history</span>
                   <div className="text-xs">
                     <span className="text-[#e1e3df] font-medium block">Previous video remains accessible</span>
-                    <span className="text-[#bfc9c3]">Version 1 (1:14) can still be reviewed in the right panel.</span>
+                    <span className="text-[#bfc9c3]">
+                      {realDurationSeconds
+                        ? `Previous version (${formatSeconds(realDurationSeconds)}) can still be reviewed.`
+                        : "Previous video version remains preserved."}
+                    </span>
                   </div>
                 </div>
                 <button
@@ -1591,7 +1746,7 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
                   onClick={() => setStudioState("ready")}
                   className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#282b28] border border-[#404945]/60 hover:text-[#e1e3df] cursor-pointer"
                 >
-                  View V1
+                  View Previous
                 </button>
               </div>
             </section>
@@ -1600,29 +1755,41 @@ export default function GeneratingVideosScreen({ projectId = "demo" }: { project
             <section aria-label="Revision Canvas" className="lg:col-span-5 flex flex-col items-center">
               <div className="w-full max-w-[340px] bg-[#191c1a] border border-[#2e3530] rounded-2xl p-3 flex flex-col shadow-lg">
                 <div className="flex items-center justify-between pb-2 mb-2 border-b border-[#404945]/30 px-1">
-                  <span className="text-xs text-[#bfc9c3] font-medium">Version 1 (Active Reference)</span>
-                  <span className="font-mono text-[10px] text-[#89938e]">v1.0-cached</span>
+                  <span className="text-xs text-[#bfc9c3] font-medium">Active Revision Job</span>
+                  <span className="font-mono text-[10px] text-[#89938e]">{overallPercent}%</span>
                 </div>
 
                 {/* Compact playable frame */}
                 <div className="relative w-full aspect-[9/16] bg-[#0c0f0d] rounded-xl border border-[#404945]/60 overflow-hidden flex flex-col justify-between shadow-inner">
                   <div className="relative z-10 p-2 bg-black/60 flex items-center justify-between text-xs">
-                    <span className="text-[#e1e3df] text-[11px]">v1 Baseline</span>
-                    <span className="font-mono text-[10px] text-[#9bd3b0] font-semibold">READY</span>
+                    <span className="text-[#e1e3df] text-[11px]">{activeStageBadgeText}</span>
+                    <span className="font-mono text-[10px] text-[#ffc665] font-semibold">
+                      {job?.state ? job.state.toUpperCase() : "RUNNING"}
+                    </span>
                   </div>
 
-                  {/* Overlaid revision stamp */}
-                  <div className="relative z-10 m-auto text-center p-4 rounded-xl bg-[#0c0f0d]/90 border border-[#ffc665]/40 backdrop-blur-sm max-w-[220px] shadow-lg">
+                  {/* Overlaid revision progress */}
+                  <div className="relative z-10 m-auto text-center p-4 rounded-xl bg-[#0c0f0d]/90 border border-[#ffc665]/40 backdrop-blur-sm max-w-[230px] shadow-lg">
                     <span className="material-symbols-outlined text-[26px] text-[#ffc665] animate-spin">
                       autorenew
                     </span>
-                    <p className="text-xs text-[#e1e3df] font-medium mt-1.5">Splicing scene 4 patch</p>
-                    <span className="font-mono text-[10px] text-[#89938e] block mt-0.5">Est. remaining: 28s</span>
+                    <p className="text-xs text-[#e1e3df] font-medium mt-1.5">
+                      {currentSceneNumber && totalScenes
+                        ? `Updating scene ${currentSceneNumber} of ${totalScenes}`
+                        : "Updating video revision"}
+                    </p>
+                    <span className="font-mono text-[10px] text-[#89938e] block mt-0.5">
+                      Est. remaining: {estRemaining}
+                    </span>
                   </div>
 
                   <div className="relative z-10 p-2 bg-black/80 flex items-center justify-between text-xs text-[#89938e]">
-                    <span className="text-[11px]">Previous audio playing</span>
-                    <span className="material-symbols-outlined text-[16px] text-[#e1e3df]">volume_up</span>
+                    <span className="text-[11px] truncate">
+                      {totalFrames != null && currentFrame != null
+                        ? `${currentFrame.toLocaleString()} / ${totalFrames.toLocaleString()} frames`
+                        : (job?.progress?.statusDetail || "Processing revision")}
+                    </span>
+                    <span className="material-symbols-outlined text-[16px] text-[#e1e3df]">movie</span>
                   </div>
                 </div>
               </div>

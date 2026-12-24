@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback, useRef, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 
@@ -208,6 +208,13 @@ function formatTimeAgo(dateStr: string): string {
   }
 }
 
+const noopSubscribe = () => () => {};
+const getSimulatorSnapshot = () =>
+  process.env.NODE_ENV !== "production" &&
+  typeof window !== "undefined" &&
+  new URLSearchParams(window.location.search).get("simulator") === "true";
+const getSimulatorServerSnapshot = () => false;
+
 export default function DashboardScreen() {
   const router = useRouter();
 
@@ -219,6 +226,11 @@ export default function DashboardScreen() {
 
   // View state: 'active' (library grid) vs 'empty' (preview empty state)
   const [viewMode, setViewMode] = useState<"active" | "empty">("active");
+  const isSimulatorMode = useSyncExternalStore(
+    noopSubscribe,
+    getSimulatorSnapshot,
+    getSimulatorServerSnapshot
+  );
 
   // Project data & filter
   const [projects, setProjects] = useState<ProjectView[]>([]);
@@ -268,7 +280,7 @@ export default function DashboardScreen() {
           }
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
 
   // Close menus on outside click
@@ -494,8 +506,8 @@ export default function DashboardScreen() {
     const displayDesc = p.learningObjective
       ? p.learningObjective
       : p.topic
-      ? p.topic
-      : "Custom educational video explainer.";
+        ? p.topic
+        : "Custom educational video explainer.";
 
     if (p.activeJobId) {
       return {
@@ -789,33 +801,33 @@ export default function DashboardScreen() {
           </div>
 
           <div className="flex items-center gap-3">
-            {/* View State Mode Switcher (Discrete Affordance) */}
-            <div className="bg-[#222824] border border-[#F0EBDD]/10 p-1 rounded flex items-center text-label-caps font-label-caps">
-              <button
-                className={`px-2.5 py-1 rounded transition-all flex items-center gap-1 font-medium cursor-pointer ${
-                  viewMode === "active"
+            {/* View State Mode Switcher (Non-Production Simulator Harness Only) */}
+            {isSimulatorMode && (
+              <div className="bg-[#222824] border border-[#F0EBDD]/10 p-1 rounded flex items-center text-label-caps font-label-caps">
+                <button
+                  className={`px-2.5 py-1 rounded transition-all flex items-center gap-1 font-medium cursor-pointer ${viewMode === "active"
                     ? "bg-[#e5a93c] text-[#111412] border border-[#e5a93c]"
                     : "text-outline hover:text-on-surface"
-                }`}
-                id="view-active-btn"
-                onClick={() => setViewMode("active")}
-              >
-                <span className="material-symbols-outlined text-[13px]">grid_view</span>
-                Active Library
-              </button>
-              <button
-                className={`px-2.5 py-1 rounded transition-all flex items-center gap-1 cursor-pointer ${
-                  viewMode === "empty"
+                    }`}
+                  id="view-active-btn"
+                  onClick={() => setViewMode("active")}
+                >
+                  <span className="material-symbols-outlined text-[13px]">grid_view</span>
+                  Active Library
+                </button>
+                <button
+                  className={`px-2.5 py-1 rounded transition-all flex items-center gap-1 cursor-pointer ${viewMode === "empty"
                     ? "bg-[#2D4A3E] text-primary border border-[#76B5A0]/30 font-medium"
                     : "text-outline hover:text-on-surface"
-                }`}
-                id="view-empty-btn"
-                onClick={() => setViewMode("empty")}
-              >
-                <span className="material-symbols-outlined text-[13px]">check_box_outline_blank</span>
-                Empty State
-              </button>
-            </div>
+                    }`}
+                  id="view-empty-btn"
+                  onClick={() => setViewMode("empty")}
+                >
+                  <span className="material-symbols-outlined text-[13px]">check_box_outline_blank</span>
+                  Empty State
+                </button>
+              </div>
+            )}
 
             {/* Primary CTA Button */}
             <button
@@ -849,19 +861,17 @@ export default function DashboardScreen() {
                     <button
                       key={tab.key}
                       onClick={() => setActiveFilter(tab.key)}
-                      className={`filter-tab px-3 py-1.5 rounded text-label-md font-label-md whitespace-nowrap flex items-center gap-1.5 transition-all cursor-pointer ${
-                        isActive
-                          ? "bg-[#e5a93c] text-[#111412] border border-[#e5a93c] font-medium"
-                          : "text-on-surface-variant hover:text-[#F0EBDD] hover:bg-[#222824]"
-                      }`}
+                      className={`filter-tab px-3 py-1.5 rounded text-label-md font-label-md whitespace-nowrap flex items-center gap-1.5 transition-all cursor-pointer ${isActive
+                        ? "bg-[#e5a93c] text-[#111412] border border-[#e5a93c] font-medium"
+                        : "text-on-surface-variant hover:text-[#F0EBDD] hover:bg-[#222824]"
+                        }`}
                     >
                       {tab.label}
                       <span
-                        className={`text-label-caps font-label-caps px-1 rounded ${
-                          isActive
-                            ? "text-[#111412] font-semibold bg-black/10"
-                            : "text-outline"
-                        }`}
+                        className={`text-label-caps font-label-caps px-1 rounded ${isActive
+                          ? "text-[#111412] font-semibold bg-black/10"
+                          : "text-outline"
+                          }`}
                       >
                         {count}
                       </span>
@@ -1027,11 +1037,10 @@ export default function DashboardScreen() {
                         {!pres.isRendering && !pres.isNeedsAttention && (
                           <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between pointer-events-none z-10">
                             <span
-                              className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${
-                                pres.isDraft
-                                  ? "bg-[#171A18]/85 text-on-surface-variant border border-outline-variant/30"
-                                  : "bg-[#171A18]/85 text-primary border border-primary/20"
-                              }`}
+                              className={`text-[9px] font-semibold px-1.5 py-0.5 rounded ${pres.isDraft
+                                ? "bg-[#171A18]/85 text-on-surface-variant border border-outline-variant/30"
+                                : "bg-[#171A18]/85 text-primary border border-primary/20"
+                                }`}
                             >
                               {pres.tag}
                             </span>

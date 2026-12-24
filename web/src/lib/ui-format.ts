@@ -20,6 +20,28 @@ export function formatSeconds(
 }
 
 /**
+ * Computes the UTC offset string ("+05:30", "-04:00", "+00:00") for an IANA timezone
+ * at the approximate wall-clock local time ("YYYY-MM-DDTHH:mm[:ss]").
+ */
+export function getUtcOffsetForLocal(localTimeStr: string, timezone: string): string {
+  try {
+    let norm = localTimeStr;
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(norm)) norm += ":00";
+    const d = new Date(norm + "Z");
+    const dtf = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone,
+      timeZoneName: "longOffset",
+    });
+    const parts = dtf.formatToParts(d);
+    const tzPart = parts.find((p) => p.type === "timeZoneName")?.value || "";
+    const offset = tzPart.replace("GMT", "").replace("UTC", "").trim();
+    if (/^[+-]\d{2}:\d{2}$/.test(offset)) return offset;
+    if (offset === "") return "+00:00";
+  } catch {}
+  return "+05:30";
+}
+
+/**
  * Format a byte count into KB or MB.
  */
 export function formatBytes(bytes?: number, fallback = "42.8 MB"): string {
@@ -62,4 +84,97 @@ export async function requestDownloadGrant(
     url: json?.data?.url || json?.data?.downloadUrl || null,
     bytes: typeof json?.data?.bytes === "number" ? json.data.bytes : undefined,
   };
+}
+
+const MEDIA_DOWNLOAD_CHUNK_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Downloads a media asset in bounded HTTP Range chunks so large MP4s stay below
+ * serverless response limits, then saves the combined Blob via a browser download link.
+ */
+export async function downloadMediaAsset(
+  assetId: string,
+  filename: string
+): Promise<{ bytes: number }> {
+  const grant = await requestDownloadGrant(assetId);
+  if (!grant.url) {
+    throw new Error("No download URL returned by server");
+  }
+
+  let fetchUrl = grant.url;
+  if (typeof window !== "undefined" && grant.url.startsWith("http")) {
+    const parsed = new URL(grant.url);
+    if (parsed.origin !== window.location.origin) {
+      if (!parsed.pathname.startsWith("/api/media/")) {
+        const a = document.createElement("a");
+        a.href = grant.url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return { bytes: grant.bytes || 0 };
+      }
+      fetchUrl = `${parsed.pathname}${parsed.search}`;
+    }
+  }
+
+  const chunks: ArrayBuffer[] = [];
+  let offset = 0;
+  let totalBytes = typeof grant.bytes === "number" && grant.bytes > 0 ? grant.bytes : 0;
+
+  while (true) {
+    const reqEnd =
+      totalBytes > 0
+        ? Math.min(offset + MEDIA_DOWNLOAD_CHUNK_BYTES - 1, totalBytes - 1)
+        : offset + MEDIA_DOWNLOAD_CHUNK_BYTES - 1;
+
+    const res = await fetch(fetchUrl, {
+      headers: { Range: `bytes=${offset}-${reqEnd}` },
+    });
+
+    if (!res.ok && res.status !== 206) {
+      throw new Error(`Download failed with status ${res.status}`);
+    }
+
+    const buf = await res.arrayBuffer();
+    if (res.status === 200) {
+      chunks.push(buf);
+      offset += buf.byteLength;
+      totalBytes = offset;
+      break;
+    }
+
+    const contentRange = res.headers.get("content-range") || "";
+    const match = contentRange.match(/^bytes\s+\d+-\d+\/(\d+)$/i);
+    if (match) {
+      totalBytes = parseInt(match[1], 10);
+    }
+
+    if (buf.byteLength === 0) {
+      throw new Error("Received empty media chunk during download.");
+    }
+
+    chunks.push(buf);
+    offset += buf.byteLength;
+
+    if (totalBytes > 0 && offset >= totalBytes) {
+      break;
+    }
+    if (!totalBytes && buf.byteLength < MEDIA_DOWNLOAD_CHUNK_BYTES) {
+      totalBytes = offset;
+      break;
+    }
+  }
+
+  const blob = new Blob(chunks, { type: "video/mp4" });
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = blobUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+
+  return { bytes: totalBytes || blob.size };
 }

@@ -74,20 +74,24 @@ function resolveComponent(planScene) {
 
 function SceneFade({ durationInFrames, children, sceneIndex = 0 }) {
   const frame = useCurrentFrame();
-  const FADE_IN = 12;
-  const FADE_OUT = 10;
+  if (durationInFrames < 4) {
+    return <AbsoluteFill>{children}</AbsoluteFill>;
+  }
+  const FADE_IN = Math.min(12, Math.max(1, Math.floor((durationInFrames - 1) / 3)));
+  const FADE_OUT = Math.min(10, Math.max(1, Math.floor((durationInFrames - 1) / 3)));
+  const fadeOutStart = Math.max(FADE_IN + 1, durationInFrames - FADE_OUT);
 
   const opacity = interpolate(
     frame,
-    [0, FADE_IN, durationInFrames - FADE_OUT, durationInFrames],
+    [0, FADE_IN, fadeOutStart, durationInFrames],
     [0, 1, 1, 0],
     { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' }
   );
 
   // Subtle smooth zoom transition across cut boundaries
   const enterScale = interpolate(frame, [0, FADE_IN], [1.03, 1.0], { extrapolateRight: 'clamp' });
-  const exitScale = interpolate(frame, [durationInFrames - FADE_OUT, durationInFrames], [1.0, 1.02], { extrapolateLeft: 'clamp' });
-  const scale = frame < FADE_IN ? enterScale : (frame > durationInFrames - FADE_OUT ? exitScale : 1.0);
+  const exitScale = interpolate(frame, [fadeOutStart, durationInFrames], [1.0, 1.02], { extrapolateLeft: 'clamp' });
+  const scale = frame < FADE_IN ? enterScale : (frame > fadeOutStart ? exitScale : 1.0);
 
   return (
     <AbsoluteFill style={{ opacity, transform: `scale(${scale})`, transformOrigin: 'center center' }}>

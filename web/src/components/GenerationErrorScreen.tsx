@@ -7,17 +7,23 @@ import AppNav from "@/components/AppNav";
 
 interface JobDiagnostics {
   id: string;
+  revision?: number;
   stage: string;
   state: "failed" | "queued" | "running" | "succeeded" | "cancelled";
-  error?: string | null;
-  stageProgress?: Record<string, number>;
+  error?: { code?: string; message?: string; retryable?: boolean } | string | null;
+  progress?: {
+    overallPercent?: number | null;
+    completedScenes?: number | null;
+    totalScenes?: number | null;
+    statusDetail?: string | null;
+  };
   createdAt?: string;
-  failedAt?: string;
+  finishedAt?: string | null;
 }
 
 export default function GenerationErrorScreen({ projectId = "p1" }: { projectId?: string }) {
   const router = useRouter();
-  const [projectTitle, setProjectTitle] = useState<string>("Understanding Binary Search");
+  const [projectTitle, setProjectTitle] = useState<string>("Project");
   const [job, setJob] = useState<JobDiagnostics | null>(null);
   const [isRetrying, setIsRetrying] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -32,26 +38,25 @@ export default function GenerationErrorScreen({ projectId = "p1" }: { projectId?
   // 1. Fetch project details and latest failed job
   const loadJobData = useCallback(async () => {
     try {
-      // Fetch project to get activeJobId and title
-      const projRes = await fetch(`/api/projects/${projectId}`);
+      const projRes = await fetch(`/api/projects/${projectId}`, { credentials: "include" });
       if (projRes.ok) {
-        const projData = await projRes.json();
-        if (projData.project?.title) {
-          setProjectTitle(projData.project.title);
+        const projJson = await projRes.json();
+        const proj = projJson.data || projJson.project;
+        if (proj?.title || proj?.name) {
+          setProjectTitle(proj.title || proj.name);
         }
 
-        const jobId = projData.project?.activeJobId || projData.project?.lastJobId;
+        const jobId = proj?.activeJobId || proj?.lastJobId;
         if (jobId) {
-          const jobRes = await fetch(`/api/jobs/${jobId}`);
+          const jobRes = await fetch(`/api/jobs/${jobId}`, { credentials: "include" });
           if (jobRes.ok) {
-            const jobData = await jobRes.json();
-            setJob(jobData.job);
+            const jobJson = await jobRes.json();
+            setJob(jobJson.data || jobJson.job || null);
             return;
           }
         }
       }
 
-      // No failed job found in MongoDB
       setJob(null);
     } catch (err) {
       console.error("Failed to fetch job data:", err);
@@ -67,30 +72,42 @@ export default function GenerationErrorScreen({ projectId = "p1" }: { projectId?
     if (!job) return;
     setIsRetrying(true);
     try {
-      if (job.id && !job.id.startsWith("job_err_")) {
-        const res = await fetch(`/api/jobs/${job.id}/retry`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            acknowledgePossibleProviderRepeat: true,
-          }),
-        });
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          showToast(errData.message || "Retry failed to schedule.", "error");
-          setIsRetrying(false);
-          return;
-        }
+      const res = await fetch(`/api/jobs/${job.id}/retry`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": `retry-${job.id}-${Date.now()}`,
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          expectedRevision: job.revision ?? 1,
+          acknowledgePossibleProviderRepeat: true,
+        }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        showToast(errData.error?.message || errData.message || "Retry failed to schedule.", "error");
+        setIsRetrying(false);
+        return;
       }
-      showToast("Rendering retry scheduled successfully.");
-      setTimeout(() => {
-        router.push(`/projects/${projectId}/generating`);
-      }, 1200);
+      showToast("Rendering retry scheduled.");
+      router.push(`/projects/${projectId}/generating?jobId=${job.id}`);
     } catch {
       showToast("Network error while submitting retry.", "error");
       setIsRetrying(false);
     }
   };
+
+  const errorMessageText =
+    typeof job?.error === "string"
+      ? job.error
+      : job?.error?.message || "Video generation failed before completing output.";
+  const errorCodeText =
+    typeof job?.error === "object" && job?.error?.code ? job.error.code : "GENERATION_FAILED";
+  const realProgressPercent = Math.max(
+    0,
+    Math.min(100, Math.round(job?.progress?.overallPercent ?? 0))
+  );
 
   const copyDiagnosticLogs = () => {
     const logText = JSON.stringify(
@@ -100,7 +117,7 @@ export default function GenerationErrorScreen({ projectId = "p1" }: { projectId?
         jobId: job?.id,
         stage: job?.stage,
         error: job?.error,
-        failedAt: job?.failedAt,
+        finishedAt: job?.finishedAt,
       },
       null,
       2
@@ -209,8 +226,7 @@ export default function GenerationErrorScreen({ projectId = "p1" }: { projectId?
                 We couldn&apos;t finish rendering your video.
               </h2>
               <p className="text-xs md:text-sm text-[#A6ADA4] leading-relaxed">
-                {job?.error ||
-                  "A transient timeout occurred during video compilation. Your storyboard narration and audio stems are safe."}
+                {errorMessageText}
               </p>
             </div>
           </div>
@@ -218,14 +234,16 @@ export default function GenerationErrorScreen({ projectId = "p1" }: { projectId?
           {/* Progress Snapshot */}
           <div className="bg-[#181F1A] border border-[#27332C] rounded-lg p-4 space-y-3">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-[#A6ADA4]">Preserved Pipeline Artifacts</span>
-              <span className="font-mono text-[#91B89A] font-semibold">Stage 1-3 Intact (Audio & Script Safe)</span>
+              <span className="text-[#A6ADA4]">Progress Before Failure</span>
+              <span className="font-mono text-[#91B89A] font-semibold">
+                {job?.stage ? `Stage: ${job.stage} (${realProgressPercent}%)` : `${realProgressPercent}%`}
+              </span>
             </div>
             <div className="w-full bg-[#151A17] h-2 rounded-full overflow-hidden border border-[#27332C]">
-              <div className="bg-[#91B89A] h-full w-3/5 rounded-full"></div>
+              <div className="bg-[#91B89A] h-full rounded-full transition-all" style={{ width: `${realProgressPercent}%` }}></div>
             </div>
             <p className="text-[11px] text-[#6D756C]">
-              Retrying will resume directly from the failed stage without re-synthesizing voice or rewriting scenes.
+              {job?.progress?.statusDetail || "Your approved storyboard and narration setup remain preserved."}
             </p>
           </div>
 
@@ -277,11 +295,10 @@ export default function GenerationErrorScreen({ projectId = "p1" }: { projectId?
               </div>
               <div className="text-[11px] space-y-1 text-[#A6ADA4]">
                 <div><span className="text-[#6D756C]">Project ID:</span> {projectId}</div>
-                <div><span className="text-[#6D756C]">Job ID:</span> {job?.id}</div>
-                <div><span className="text-[#6D756C]">Failing Stage:</span> {job?.stage || "render-pipeline"}</div>
-                <div><span className="text-[#6D756C]">Error Code:</span> STAGE_RENDER_TIMEOUT (408)</div>
-                <div><span className="text-[#6D756C]">Cluster:</span> ap-south-1 (GPU-04 Sandbox)</div>
-                <div className="text-[#D97762] pt-1">{job?.error}</div>
+                <div><span className="text-[#6D756C]">Job ID:</span> {job?.id || "N/A"}</div>
+                <div><span className="text-[#6D756C]">Failing Stage:</span> {job?.stage || "unknown"}</div>
+                <div><span className="text-[#6D756C]">Error Code:</span> {errorCodeText}</div>
+                <div className="text-[#D97762] pt-1">{errorMessageText}</div>
               </div>
             </div>
           )}

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyMediaGrant } from "@/lib/assets";
-import { downloadObject } from "@/lib/r2";
+import { openObjectStream } from "@/lib/r2";
 
 /**
  * Development-mode media gateway: GET|HEAD /api/media/[token]
@@ -108,23 +108,27 @@ async function handleMediaRequest(
       });
     }
 
+    // Cap single 206 chunk length so open-ended requests ("bytes=0-") and large ranges
+    // stay within serverless gateway response limits while remaining valid HTTP 206.
+    const MAX_MEDIA_RANGE_BYTES = 2 * 1024 * 1024;
+    if (rangeEnd - rangeStart + 1 > MAX_MEDIA_RANGE_BYTES) {
+      rangeEnd = Math.min(grantInfo.bytes - 1, rangeStart + MAX_MEDIA_RANGE_BYTES - 1);
+    }
+
     isRangeRequest = true;
   }
 
-  // Download from R2 (dev mode: full object then slice for range)
-  let bodyBuffer: Buffer | null = null;
+  // Stream object or bounded range from R2 without buffering entire MP4s in memory
+  let bodyStream: ReadableStream<Uint8Array> | null = null;
 
   if (method === "GET") {
     try {
-      const result = await downloadObject({
+      const result = await openObjectStream({
         objectKey: grantInfo.objectKey,
+        range: isRangeRequest ? { start: rangeStart, end: rangeEnd } : undefined,
         expectedSha256: grantInfo.sha256,
       });
-      bodyBuffer = result.body;
-
-      if (isRangeRequest) {
-        bodyBuffer = bodyBuffer.slice(rangeStart, rangeEnd + 1);
-      }
+      bodyStream = result.stream;
     } catch (err: unknown) {
       console.warn("Media gateway R2 stream failed:", err instanceof Error ? err.message : err);
       return NOT_FOUND_RESPONSE;
@@ -157,5 +161,5 @@ async function handleMediaRequest(
     return new NextResponse(null, { status: statusCode, headers });
   }
 
-  return new NextResponse(bodyBuffer ? new Uint8Array(bodyBuffer) : null, { status: statusCode, headers });
+  return new NextResponse(bodyStream, { status: statusCode, headers });
 }

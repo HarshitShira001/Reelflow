@@ -20,6 +20,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import AppNav from "@/components/AppNav";
 import {
   formatSeconds,
+  getUtcOffsetForLocal,
   requestDownloadGrant,
   type MediaGrant,
 } from "@/lib/ui-format";
@@ -47,7 +48,8 @@ interface VideoDocView {
 
 interface ProjectView {
   id: string;
-  name: string;
+  title?: string;
+  name?: string;
   topic?: string;
   state: string;
   activeJobId?: string | null;
@@ -56,6 +58,7 @@ interface ProjectView {
 interface InstagramConnectionView {
   id?: string;
   connected?: boolean;
+  destinationEpoch?: number;
   account?: {
     id: string;
     username: string;
@@ -201,7 +204,10 @@ export default function ScheduleReviewScreen({ projectId = "demo" }: { projectId
   }, [projectId, videoIdParam]);
 
   // Derived Project Title
-  const projectTitle = project?.name || project?.topic || "How Solar Panels Work";
+  const projectTitle =
+    (project?.title && project.title !== "undefined" ? project.title : project?.name) ||
+    project?.topic ||
+    "How Solar Panels Work";
 
   // Computed Date / Time strings
   const parsedTargetDate = new Date(`${schedDate}T${schedTime}:00`);
@@ -217,10 +223,11 @@ export default function ScheduleReviewScreen({ projectId = "demo" }: { projectId
   // Calculated UTC Timestamp
   const computedUtcIso = (() => {
     try {
-      const d = new Date(`${schedDate}T${schedTime}:00Z`);
+      const utcOffset = getUtcOffsetForLocal(`${schedDate}T${schedTime}`, timezone);
+      const d = new Date(`${schedDate}T${schedTime}:00${utcOffset}`);
       return d.toISOString().replace("T", " ").replace(".000Z", " UTC");
     } catch {
-      return "2026-10-26 03:30:00 UTC";
+      return `${schedDate} ${schedTime} UTC`;
     }
   })();
 
@@ -298,7 +305,13 @@ export default function ScheduleReviewScreen({ projectId = "demo" }: { projectId
     setSubmitting(true);
 
     try {
-      const scheduledIso = new Date(`${schedDate}T${schedTime}:00`).toISOString();
+      if (!igConnection?.id || !igConnection?.account?.id) {
+        throw new Error("Connect your Instagram account before scheduling a Reel.");
+      }
+
+      const localTime = `${schedDate}T${schedTime}`;
+      const utcOffset = getUtcOffsetForLocal(localTime, timezone);
+      const scheduledIso = new Date(`${localTime}:00${utcOffset}`).toISOString();
 
       const payload = {
         projectId,
@@ -307,17 +320,18 @@ export default function ScheduleReviewScreen({ projectId = "demo" }: { projectId
           videoApprovalId: video?.approvalId || `apr_${video?.id || "demo"}`,
           expectedOutputHash: video?.outputHash || "hash_demo",
           destination: {
-            connectionId: igConnection?.id || "conn_instagram_demo",
-            instagramUserId: igConnection?.account?.id || "17841400000000000",
-            destinationEpoch: 1,
+            connectionId: igConnection.id,
+            instagramUserId: igConnection.account.id,
+            destinationEpoch: igConnection.destinationEpoch || 1,
           },
           caption,
         },
         mode: "schedule",
         schedule: {
           scheduledPublishTime: scheduledIso,
-          localTime: `${schedDate}T${schedTime}:00`,
+          localTime,
           timezone,
+          utcOffset,
         },
         confirm: true,
       };

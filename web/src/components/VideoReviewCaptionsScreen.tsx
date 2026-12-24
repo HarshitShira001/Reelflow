@@ -68,7 +68,8 @@ interface MediaGrant {
 
 interface ProjectView {
   id: string;
-  name: string;
+  title?: string;
+  name?: string;
   topic?: string;
   state: string;
 }
@@ -301,7 +302,7 @@ export default function VideoReviewCaptionsScreen({ projectId }: { projectId: st
   // Compute mapped phrases from real captions or fallback to project title
   const phrases: PhraseItem[] = useMemo(() => {
     if (!captions?.scenes || captions.scenes.length === 0) {
-      const topicText = draft?.topic || project?.name || project?.topic;
+      const topicText = draft?.topic || project?.title || project?.name || project?.topic;
       if (topicText) {
         return [
           {
@@ -623,22 +624,27 @@ export default function VideoReviewCaptionsScreen({ projectId }: { projectId: st
   };
 
   const handleDownloadMp4 = async () => {
-    showToast("Preparing full HD MP4 download...", "download");
     if (!video?.outputAssetId) {
-      // Direct mock download prompt
-      showToast("Download started: 1080p Master MP4", "download");
+      if (process.env.NODE_ENV !== "production" && isSimulatorParam) {
+        showToast("Download started: 1080p Master MP4", "download");
+        return;
+      }
+      showToast("No rendered video asset is available for download.", "error");
       return;
     }
+    showToast("Preparing full HD MP4 download...", "download");
     try {
-      const grant = await fetchGrant(video.outputAssetId, "download");
-      if (grant?.url) {
-        window.open(grant.url, "_blank");
-        showToast("Download started: 1080p Master MP4", "download");
-      } else {
-        showToast("Download link unavailable.", "error");
-      }
-    } catch {
-      showToast("Download failed. Try again.", "error");
+      const { downloadMediaAsset } = await import("@/lib/ui-format");
+      const rawTitle = project?.topic || project?.title || project?.name || "reelflow_video";
+      const safeName =
+        rawTitle
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "_")
+          .replace(/^_+|_+$/g, "") || "reelflow_video";
+      await downloadMediaAsset(video.outputAssetId, `${safeName}_1080x1920.mp4`);
+      showToast("Download complete: 1080p Master MP4", "check_circle");
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : "Download failed. Try again.", "error");
     }
   };
 
@@ -656,7 +662,7 @@ export default function VideoReviewCaptionsScreen({ projectId }: { projectId: st
   }
 
   const isApproved = simState === "approved" || video?.state === "approved";
-  const displayTitle = project?.name || project?.topic || "Educational Explainer";
+  const displayTitle = project?.title || project?.name || project?.topic || "Educational Explainer";
   const activeSubtitle = selectedPhrase?.text || phrases[0]?.text || "Scene narration from storyboard";
   const activeTimeRange = selectedPhrase?.timeRange || "00:00 - 00:04";
   const totalSceneCount = captions?.scenes?.length || draft?.editablePlan?.scenes?.length || 1;

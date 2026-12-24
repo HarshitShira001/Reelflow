@@ -377,6 +377,124 @@ export async function downloadObject(params: {
   };
 }
 
+function toWebReadableStream(body: unknown): ReadableStream<Uint8Array> {
+  if (
+    body &&
+    typeof body === "object" &&
+    "transformToWebStream" in body &&
+    typeof (body as { transformToWebStream: unknown }).transformToWebStream === "function"
+  ) {
+    return (body as { transformToWebStream: () => ReadableStream<Uint8Array> }).transformToWebStream();
+  }
+
+  const iterator = (body as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { value, done } = await iterator.next();
+      if (done) {
+        controller.close();
+      } else if (value) {
+        controller.enqueue(value);
+      }
+    },
+    async cancel() {
+      if (typeof iterator.return === "function") {
+        await iterator.return();
+      }
+    },
+  });
+}
+
+/**
+ * Opens a readable web stream for an entire object or bounded byte range without
+ * buffering the full file into memory.
+ */
+export async function openObjectStream(params: {
+  objectKey: string;
+  range?: { start: number; end: number };
+  expectedSha256?: string;
+}): Promise<{
+  stream: ReadableStream<Uint8Array>;
+  contentType: string;
+  bytes: number;
+}> {
+  validateObjectKey(params.objectKey);
+
+  if (USE_DEV_MOCK) {
+    const stored = readDevMock(params.objectKey);
+    if (!stored) {
+      throw {
+        status: 404,
+        code: "NOT_FOUND",
+        message: "Object not found in storage.",
+      };
+    }
+    if (params.expectedSha256 && params.expectedSha256 !== stored.sha256) {
+      throw {
+        status: 422,
+        code: "HASH_MISMATCH",
+        message: "Object SHA-256 does not match expected hash.",
+      };
+    }
+    const slice = params.range
+      ? stored.body.subarray(params.range.start, params.range.end + 1)
+      : stored.body;
+    const chunk = new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength);
+    return {
+      stream: new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (chunk.byteLength > 0) controller.enqueue(chunk);
+          controller.close();
+        },
+      }),
+      contentType: stored.contentType,
+      bytes: chunk.byteLength,
+    };
+  }
+
+  const client = getR2Client();
+  const rangeHeader = params.range
+    ? `bytes=${params.range.start}-${params.range.end}`
+    : undefined;
+
+  const command = new GetObjectCommand({
+    Bucket: R2_BUCKET_NAME,
+    Key: params.objectKey,
+    ...(rangeHeader ? { Range: rangeHeader } : {}),
+  });
+
+  const response = await client.send(command);
+  if (!response.Body) {
+    throw {
+      status: 404,
+      code: "NOT_FOUND",
+      message: "Object not found in storage.",
+    };
+  }
+
+  const metaSha256 = response.Metadata?.["x-app-sha256"] || "";
+  if (params.expectedSha256 && metaSha256 && params.expectedSha256 !== metaSha256) {
+    throw {
+      status: 422,
+      code: "HASH_MISMATCH",
+      message: "Object SHA-256 metadata does not match expected hash.",
+    };
+  }
+
+  const contentLength =
+    typeof response.ContentLength === "number"
+      ? response.ContentLength
+      : params.range
+        ? params.range.end - params.range.start + 1
+        : 0;
+
+  return {
+    stream: toWebReadableStream(response.Body),
+    contentType: response.ContentType || "application/octet-stream",
+    bytes: contentLength,
+  };
+}
+
 /**
  * Get object metadata (HEAD) without downloading the body.
  * Used for existence checks and size validation.

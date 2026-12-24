@@ -29,6 +29,8 @@ export interface RenderInput {
   renderSpec: Record<string, unknown>;
   renderSpecHash: string;
   outputR2Key: string;
+  timelineR2Key?: string;
+  sceneAudioR2Keys?: Record<string, string>;
 }
 
 export interface RenderAttempt {

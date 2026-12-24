@@ -257,6 +257,56 @@ export async function commitAsset(params: {
 }
 
 /**
+ * Idempotently creates and commits an asset record by unique objectKey so
+ * render step retries after an interrupted commit never hit E11000 duplicates.
+ */
+export async function commitRenderOutputAsset(params: {
+  ownerId: string;
+  projectId: string;
+  parentId: string;
+  kind: AssetKind;
+  objectKey: string;
+  sha256: string;
+  bytes: number;
+  contentType: string;
+  producerFingerprint?: string;
+}): Promise<AssetView> {
+  const db = await getDb();
+  await ensureAssetIndexes(db);
+
+  const existing = await db.collection<AssetDoc>("assets").findOne({
+    objectKey: params.objectKey,
+  });
+
+  if (existing) {
+    if (existing.ownerId !== params.ownerId) {
+      throw {
+        status: 409,
+        code: "ASSET_CONFLICT",
+        message: "Asset key already owned by another account.",
+      };
+    }
+    if (existing.state === "ready" && existing.sha256 === params.sha256) {
+      return assetDocToView(existing);
+    }
+    if (existing.state === "staging" && existing.sha256 === params.sha256) {
+      return commitAsset({
+        ownerId: params.ownerId,
+        assetId: existing._id,
+        sha256: params.sha256,
+      });
+    }
+  }
+
+  const staging = await createStagingAsset(params);
+  return commitAsset({
+    ownerId: params.ownerId,
+    assetId: staging.id,
+    sha256: params.sha256,
+  });
+}
+
+/**
  * Get an asset by ID, scoped to owner and optionally project.
  * Returns NOT_FOUND for missing, foreign, or deleted assets.
  */

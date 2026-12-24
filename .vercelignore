@@ -1,0 +1,24 @@
+# Never upload secrets, local runs, or dev caches to Vercel
+.git
+.env
+.env.*
+!.env.example
+web/.env
+web/.env.*
+!web/.env.example
+.r2-cache
+web/.r2-cache
+runs
+runs-verify
+graphify-out
+.agents
+.vercel
+web/.vercel
+.next
+web/.next
+.remotion
+node_modules
+web/node_modules
+web/tsconfig.tsbuildinfo
+dist
+*.log

@@ -19,7 +19,7 @@ import { useSearchParams } from "next/navigation";
 import {
   formatSeconds,
   formatBytes,
-  requestDownloadGrant,
+  getUtcOffsetForLocal,
   type MediaGrant,
 } from "@/lib/ui-format";
 
@@ -52,7 +52,8 @@ interface VideoDocView {
 
 interface ProjectView {
   id: string;
-  name: string;
+  title?: string;
+  name?: string;
   state: string;
   currentStoryboardId?: string | null;
   resolvedVoice?: {
@@ -62,25 +63,6 @@ interface ProjectView {
 }
 
 type TabKey = "postNow" | "schedule" | "download";
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function getUtcOffsetForLocal(localTimeStr: string, timezone: string): string {
-  try {
-    let norm = localTimeStr;
-    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(norm)) norm += ":00";
-    const d = new Date(norm + "Z");
-    const dtf = new Intl.DateTimeFormat("en-CA", {
-      timeZone: timezone,
-      timeZoneName: "longOffset",
-    });
-    const parts = dtf.formatToParts(d);
-    const tzPart = parts.find((p) => p.type === "timeZoneName")?.value || "";
-    const offset = tzPart.replace("GMT", "").replace("UTC", "").trim();
-    if (/^[+-]\d{2}:\d{2}$/.test(offset)) return offset;
-  } catch {}
-  return "+05:30";
-}
 
 // ─── Toast Hook ───────────────────────────────────────────────────────────────
 
@@ -181,7 +163,7 @@ export default function PublishExportScreen({ projectId = "demo" }: { projectId?
           if (!unmounted && prjJson?.data) {
             setProject(prjJson.data);
             sbId = prjJson.data.currentStoryboardId;
-            prjName = prjJson.data.name || "";
+            prjName = prjJson.data.title || prjJson.data.name || "";
           }
         }
 
@@ -205,8 +187,10 @@ export default function PublishExportScreen({ projectId = "demo" }: { projectId?
               const sbJson = await sbRes.json();
               if (!unmounted && sbJson?.data) {
                 const sb = sbJson.data;
-                const title = sb.title || prjName || draftTopic || "Educational Explainer";
-                const summary = sb.summary || (sb.scenes && sb.scenes[0]?.narration) || "";
+                const sbContent = sb.content || sb;
+                const title = sbContent.title || sb.title || prjName || draftTopic || "Educational Explainer";
+                const sbScenes = sbContent.scenes || sb.scenes || [];
+                const summary = sbContent.learningObjective || sb.summary || sbScenes[0]?.narration || "";
                 const tag = title.replace(/[^a-zA-Z0-9]/g, "");
                 setCaption((prev) =>
                   prev
@@ -416,21 +400,15 @@ export default function PublishExportScreen({ projectId = "demo" }: { projectId?
 
     setDownloading(true);
     try {
-      const grant = await requestDownloadGrant(video.outputAssetId);
-      if (grant.url) {
-        const safeName = (project?.name || "video")
+      const { downloadMediaAsset } = await import("@/lib/ui-format");
+      const rawTitle = project?.title || project?.name || "video";
+      const safeName =
+        rawTitle
           .toLowerCase()
-          .replace(/[^a-z0-9_-]/g, "_");
-        const a = document.createElement("a");
-        a.href = grant.url;
-        a.download = `${safeName}_1080x1920.mp4`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        showToast("Downloading clean 1080x1920 MP4...", "check_circle");
-      } else {
-        throw new Error("No download URL returned by server");
-      }
+          .replace(/[^a-z0-9_-]+/g, "_")
+          .replace(/^_+|_+$/g, "") || "video";
+      await downloadMediaAsset(video.outputAssetId, `${safeName}_1080x1920.mp4`);
+      showToast("Downloading clean 1080x1920 MP4...", "check_circle");
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : "Failed to initiate download", "error");
     } finally {
@@ -739,7 +717,7 @@ export default function PublishExportScreen({ projectId = "demo" }: { projectId?
               <Link href="/projects" className="hover:underline">My videos</Link>
               <span className="text-outline-variant">/</span>
               <span className="text-on-surface font-medium flex items-center gap-1">
-                {project?.name || "Loading project..."}
+                {project?.title || project?.name || "Loading project..."}
                 <span className="material-symbols-outlined text-xs text-outline">edit</span>
               </span>
             </div>
@@ -771,7 +749,7 @@ export default function PublishExportScreen({ projectId = "demo" }: { projectId?
             <div className="md:hidden flex items-center gap-2 text-body-sm text-on-surface-variant">
               <span>My videos</span>
               <span className="text-outline-variant">/</span>
-              <span className="text-on-surface font-medium">{project?.name || "Loading..."}</span>
+              <span className="text-on-surface font-medium">{project?.title || project?.name || "Loading..."}</span>
             </div>
             {/* 4-Step Pipeline Indicator */}
             <nav aria-label="Pipeline Steps" className="w-full md:w-auto">
@@ -1253,7 +1231,7 @@ export default function PublishExportScreen({ projectId = "demo" }: { projectId?
                           <span className="material-symbols-outlined text-primary">music_note</span>
                           <div>
                             <span className="text-body-md font-medium text-on-surface block">Original Audio Sync</span>
-                            <span className="text-xs text-outline">Tagged as &quot;{video?.voice?.label || 'Narrator Voice'} — {project?.name || 'Explainer'}&quot;</span>
+                            <span className="text-xs text-outline">Tagged as &quot;{video?.voice?.label || 'Narrator Voice'} — {project?.title || project?.name || 'Explainer'}&quot;</span>
                           </div>
                         </div>
                         <input
@@ -1578,7 +1556,7 @@ export default function PublishExportScreen({ projectId = "demo" }: { projectId?
               </button>
             </div>
             <div className="text-body-md font-body-md text-on-surface-variant leading-relaxed">
-              You are about to publish <strong className="text-on-surface">&quot;{project?.name || 'Your video'}&quot;</strong> to <span className="text-secondary font-semibold">@{realConnection?.account?.username || "reelflow_learn"}</span> on Instagram. This action will upload the vertical 9:16 video and post your customized caption.
+              You are about to publish <strong className="text-on-surface">&quot;{project?.title || project?.name || 'Your video'}&quot;</strong> to <span className="text-secondary font-semibold">@{realConnection?.account?.username || "reelflow_learn"}</span> on Instagram. This action will upload the vertical 9:16 video and post your customized caption.
             </div>
             {/* Preview summary chip */}
             <div className="bg-surface-container-lowest p-3 rounded-lg border border-outline-variant/30 flex items-center justify-between text-xs">

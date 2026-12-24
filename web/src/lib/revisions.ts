@@ -503,10 +503,7 @@ export async function createStoryboardRevision(params: {
 
     if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== "mock-gemini-key") {
       try {
-        const apiKey = process.env.GEMINI_API_KEY;
-        const modelName = process.env.GEMINI_MODEL || "gemini-3.5-flash";
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
-
+        const { fetchGeminiGenerateContent } = await import("@/lib/gemini");
         const prompt = `You are an educational video script revision assistant for ReelFlow.
 The user wants to revise an existing educational explainer storyboard.
 Target Audience: ${sourcePlan.audience || "Curious adult learners"}
@@ -530,26 +527,31 @@ Requirements:
 - If the instruction is purely about visual styling, diagram elements, layout, labels, colors, or sizing, and does NOT request speech/script/narration changes, preserve all scene narration texts exactly as-is.
 Return ONLY valid raw JSON matching PlanV2 schema. No markdown formatting, no code fences.`;
 
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: AbortSignal.timeout(20000),
-          body: JSON.stringify({
-            contents: [
-              {
-                role: "user",
-                parts: [{ text: prompt }],
+        const res = await fetchGeminiGenerateContent({
+          label: "revision",
+          defaultModel: "gemini-3.5-flash",
+          primaryTimeoutMs: 18000,
+          fallbackTimeoutMs: 22000,
+          request: {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: "user",
+                  parts: [{ text: prompt }],
+                },
+              ],
+              generationConfig: {
+                temperature: 0.3,
+                maxOutputTokens: 4096,
+                responseMimeType: "application/json",
               },
-            ],
-            generationConfig: {
-              temperature: 0.3,
-              maxOutputTokens: 4096,
-              responseMimeType: "application/json",
-            },
-          }),
+            }),
+          },
         });
 
-        if (res.ok) {
+        if (res) {
           const json = await res.json();
           const rawText = json.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
           if (rawText) {
@@ -557,9 +559,6 @@ Return ONLY valid raw JSON matching PlanV2 schema. No markdown formatting, no co
             revisedRawPlan = JSON.parse(cleanJson);
             providerName = "gemini";
           }
-        } else {
-          const errText = await res.text().catch(() => "");
-          console.warn(`Gemini revision API returned ${res.status}:`, errText);
         }
       } catch (geminiErr) {
         console.warn("Gemini revision failed, falling back to deterministic revision engine:", geminiErr);
@@ -857,7 +856,15 @@ Return ONLY valid raw JSON matching PlanV2 schema. No markdown formatting, no co
             progress: {
               completedScenes: 0,
               totalScenes: repairedPlan.scenes.length,
-              renderPercent: 0,
+              renderPercent: null,
+              overallPercent: 0,
+              currentScene: null,
+              currentSceneTitle: null,
+              renderedFrames: null,
+              totalFrames: null,
+              statusDetail: "Queued for visual revision render...",
+              stageStartedAt: { queued: now.toISOString() },
+              stageDurationsMs: {},
             },
             result: {
               kind: "video",
@@ -1292,7 +1299,15 @@ export async function approveAndGenerateVideo(params: {
     progress: {
       completedScenes: 0,
       totalScenes: plan.scenes.length,
-      renderPercent: 0,
+      renderPercent: null,
+      overallPercent: 0,
+      currentScene: null,
+      currentSceneTitle: null,
+      renderedFrames: null,
+      totalFrames: null,
+      statusDetail: "Queued for video generation...",
+      stageStartedAt: { queued: now.toISOString() },
+      stageDurationsMs: {},
     },
     result: { kind: "video", videoId },
     error: null,

@@ -26,6 +26,7 @@ web/out/
 # Build
 dist/
 .remotion/
+.vercel/
 
 # OS
 .DS_Store

@@ -233,71 +233,71 @@ export default function InstagramConnectionScreen() {
           <div className="w-full max-w-4xl flex flex-col">
             {/* Interactive Prototype Preview State Bar (non-production ?simulator=true) */}
             {isSimulatorMode && (
-            <div className="w-full mb-8 pb-4 border-b border-outline-variant/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <span className="flex h-2 w-2 rounded-full bg-primary"></span>
-                <span className="text-xs uppercase tracking-wider text-outline font-semibold">
-                  Prototype Preview State:
-                </span>
+              <div className="w-full mb-8 pb-4 border-b border-outline-variant/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <span className="flex h-2 w-2 rounded-full bg-primary"></span>
+                  <span className="text-xs uppercase tracking-wider text-outline font-semibold">
+                    Prototype Preview State:
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-surface-container-low border border-outline-variant">
+                  <button
+                    type="button"
+                    id="btn-state-disconnected"
+                    onClick={() => setActiveState("disconnected")}
+                    className={`state-tab-btn px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeState === "disconnected"
+                      ? "text-white bg-surface-container-high shadow-sm"
+                      : "text-outline hover:text-on-surface hover:bg-surface-container"
+                      }`}
+                  >
+                    State A: Disconnected
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-state-connected"
+                    onClick={() => setActiveState("connected")}
+                    className={`state-tab-btn px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeState === "connected"
+                      ? "text-white bg-surface-container-high shadow-sm"
+                      : "text-outline hover:text-on-surface hover:bg-surface-container"
+                      }`}
+                  >
+                    State B: Connected (Active)
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-state-connecting"
+                    onClick={() => setActiveState("connecting")}
+                    className={`state-tab-btn px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeState === "connecting"
+                      ? "text-white bg-surface-container-high shadow-sm"
+                      : "text-outline hover:text-on-surface hover:bg-surface-container"
+                      }`}
+                  >
+                    State C: In Progress
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-state-failure"
+                    onClick={() => setActiveState("failure")}
+                    className={`state-tab-btn px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeState === "failure"
+                      ? "text-white bg-surface-container-high shadow-sm"
+                      : "text-outline hover:text-on-surface hover:bg-surface-container"
+                      }`}
+                  >
+                    State D: Failure
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-state-disconnect-dialog"
+                    onClick={() => setActiveState("disconnect-dialog")}
+                    className={`state-tab-btn px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeState === "disconnect-dialog"
+                      ? "text-white bg-surface-container-high shadow-sm"
+                      : "text-outline hover:text-on-surface hover:bg-surface-container"
+                      }`}
+                  >
+                    State E: Disconnect Dialog
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-surface-container-low border border-outline-variant">
-                <button
-                  type="button"
-                  id="btn-state-disconnected"
-                  onClick={() => setActiveState("disconnected")}
-                  className={`state-tab-btn px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeState === "disconnected"
-                    ? "text-white bg-surface-container-high shadow-sm"
-                    : "text-outline hover:text-on-surface hover:bg-surface-container"
-                    }`}
-                >
-                  State A: Disconnected
-                </button>
-                <button
-                  type="button"
-                  id="btn-state-connected"
-                  onClick={() => setActiveState("connected")}
-                  className={`state-tab-btn px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeState === "connected"
-                    ? "text-white bg-surface-container-high shadow-sm"
-                    : "text-outline hover:text-on-surface hover:bg-surface-container"
-                    }`}
-                >
-                  State B: Connected (Active)
-                </button>
-                <button
-                  type="button"
-                  id="btn-state-connecting"
-                  onClick={() => setActiveState("connecting")}
-                  className={`state-tab-btn px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeState === "connecting"
-                    ? "text-white bg-surface-container-high shadow-sm"
-                    : "text-outline hover:text-on-surface hover:bg-surface-container"
-                    }`}
-                >
-                  State C: In Progress
-                </button>
-                <button
-                  type="button"
-                  id="btn-state-failure"
-                  onClick={() => setActiveState("failure")}
-                  className={`state-tab-btn px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeState === "failure"
-                    ? "text-white bg-surface-container-high shadow-sm"
-                    : "text-outline hover:text-on-surface hover:bg-surface-container"
-                    }`}
-                >
-                  State D: Failure
-                </button>
-                <button
-                  type="button"
-                  id="btn-state-disconnect-dialog"
-                  onClick={() => setActiveState("disconnect-dialog")}
-                  className={`state-tab-btn px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${activeState === "disconnect-dialog"
-                    ? "text-white bg-surface-container-high shadow-sm"
-                    : "text-outline hover:text-on-surface hover:bg-surface-container"
-                    }`}
-                >
-                  State E: Disconnect Dialog
-                </button>
-              </div>
-            </div>
             )}
 
             {/* Page Header */}
