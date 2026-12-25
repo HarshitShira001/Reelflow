@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyMediaGrant } from "@/lib/assets";
-import { openObjectStream } from "@/lib/r2";
+import { createPresignedGetUrl, isR2MockMode, openObjectStream } from "@/lib/r2";
 
 /**
  * Development-mode media gateway: GET|HEAD /api/media/[token]
@@ -66,6 +66,41 @@ async function handleMediaRequest(
   } catch {
     // Always generic 404 — never reveal grant existence
     return NOT_FOUND_RESPONSE;
+  }
+
+  const filename = grantInfo.objectKey.split("/").pop() ?? "asset";
+  const contentDisposition =
+    grantInfo.disposition === "attachment"
+      ? `attachment; filename="${filename}"`
+      : "inline";
+
+  // In production R2 mode, redirect authorized requests straight to a short-lived
+  // Cloudflare R2 presigned URL so browsers stream native byte ranges at edge speed
+  // without stalling behind Vercel serverless payload limits or per-chunk DB lookups.
+  // Callers requesting explicit proxy streaming (x-reelflow-proxy: 1) or dev mock mode
+  // continue streaming through Next.js.
+  if (!isR2MockMode() && req.headers.get("x-reelflow-proxy") !== "1") {
+    try {
+      const signedUrl = await createPresignedGetUrl({
+        objectKey: grantInfo.objectKey,
+        expirySeconds: 300,
+        responseContentDisposition: contentDisposition,
+        responseContentType: grantInfo.contentType,
+      });
+      return new NextResponse(null, {
+        status: 302,
+        headers: {
+          Location: signedUrl,
+          "Cache-Control": "private, no-store",
+          "Referrer-Policy": "no-referrer",
+        },
+      });
+    } catch (err: unknown) {
+      console.warn(
+        "Media gateway R2 redirect failed, falling back to stream:",
+        err instanceof Error ? err.message : err
+      );
+    }
   }
 
   // Parse Range header (only one range supported per spec)
@@ -137,12 +172,6 @@ async function handleMediaRequest(
 
   const contentLength = isRangeRequest ? rangeEnd - rangeStart + 1 : grantInfo.bytes;
   const statusCode = isRangeRequest ? 206 : 200;
-
-  const filename = grantInfo.objectKey.split("/").pop() ?? "asset";
-  const contentDisposition =
-    grantInfo.disposition === "attachment"
-      ? `attachment; filename="${filename}"`
-      : "inline";
 
   const headers: Record<string, string> = {
     "Content-Type": grantInfo.contentType,

@@ -34,6 +34,8 @@ interface VideoView {
   voice: { preset: string; label: string; accent: string; testOnly: boolean };
   qa: { passed: boolean; checks: Record<string, boolean> } | null;
   approvalId: string | null;
+  width?: number;
+  height?: number;
   fps?: number;
   createdAt: string;
 }
@@ -119,9 +121,21 @@ export default function VideoReviewCaptionsScreen({ projectId }: { projectId: st
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(60);
+  const [bufferedPercent, setBufferedPercent] = useState(0);
+  const [showCaptionOverlay, setShowCaptionOverlay] = useState(false);
   const [speed, setSpeed] = useState<number>(1.0);
   const [manualPhraseIndex, setManualPhraseIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
+
+  const updateBufferedPercent = useCallback(() => {
+    const el = videoRef.current;
+    if (!el || !el.duration || !el.buffered || el.buffered.length === 0) {
+      setBufferedPercent(0);
+      return;
+    }
+    const end = el.buffered.end(el.buffered.length - 1);
+    setBufferedPercent(Math.min(100, Math.round((end / el.duration) * 100)));
+  }, []);
 
   const toggleMute = () => {
     const next = !isMuted;
@@ -609,6 +623,16 @@ export default function VideoReviewCaptionsScreen({ projectId }: { projectId: st
       });
       const json = await res.json();
       if (!res.ok) {
+        if (
+          res.status === 422 &&
+          json?.error?.code === "VIDEO_NOT_READY" &&
+          String(json?.error?.message || "").toLowerCase().includes("already approved")
+        ) {
+          setVideo((v) => (v ? { ...v, state: "approved" } : v));
+          setSimState("approved");
+          router.push(`/projects/${projectId}/export?video=${video.id}`);
+          return;
+        }
         showToast(json?.error?.message || "Approval failed.", "error");
         return;
       }
@@ -969,7 +993,8 @@ export default function VideoReviewCaptionsScreen({ projectId }: { projectId: st
               <div className="flex justify-between items-center px-3 py-1 mb-1 text-[11px] font-label-mono text-outline">
                 <span>PREVIEW (9:16)</span>
                 <span className="flex items-center gap-1 text-secondary">
-                  <span className="w-1.5 h-1.5 rounded-full bg-secondary" /> 1080x1920 60fps
+                  <span className="w-1.5 h-1.5 rounded-full bg-secondary" />{" "}
+                  {video?.width || 1080}x{video?.height || 1920} · {video?.fps || 30}fps
                 </span>
               </div>
 
@@ -987,11 +1012,14 @@ export default function VideoReviewCaptionsScreen({ projectId }: { projectId: st
                     onTimeUpdate={() => {
                       if (videoRef.current) {
                         setCurrentTime(videoRef.current.currentTime);
+                        updateBufferedPercent();
                       }
                     }}
+                    onProgress={updateBufferedPercent}
                     onLoadedMetadata={() => {
                       if (videoRef.current && videoRef.current.duration) {
                         setDuration(Math.round(videoRef.current.duration));
+                        updateBufferedPercent();
                       }
                     }}
                     onEnded={() => {
@@ -1043,21 +1071,23 @@ export default function VideoReviewCaptionsScreen({ projectId }: { projectId: st
                   </div>
                 </div>
 
-                {/* Bottom Safe Zone with High-Contrast Subtitle Overlay */}
-                <div className="relative z-10 p-4 pb-3 flex flex-col justify-end bg-gradient-to-t from-black via-black/80 to-transparent">
-                  <div className="bg-surface-container-lowest/90 backdrop-blur-md border border-outline-variant/40 px-3.5 py-2.5 rounded text-center mb-1 shadow-lg">
-                    <p
-                      id="active-subtitle-text"
-                      className="text-on-surface font-headline-sm text-headline-sm font-semibold tracking-tight text-balance leading-snug"
-                    >
-                      &ldquo;{activeSubtitle}&rdquo;
-                    </p>
-                    <div className="flex items-center justify-center gap-2 mt-1 text-[11px] text-primary font-label-mono">
-                      <span className="material-symbols-outlined text-[12px]">subtitles</span>
-                      <span>Active Caption Sync · {activeTimeRange}</span>
+                {/* Bottom Safe Zone with Optional Subtitle Overlay (off by default when real MP4 has burned-in subtitles) */}
+                {(!mediaGrant?.url || showCaptionOverlay) && (
+                  <div className="relative z-10 p-4 pb-3 flex flex-col justify-end bg-gradient-to-t from-black via-black/80 to-transparent">
+                    <div className="bg-surface-container-lowest/90 backdrop-blur-md border border-outline-variant/40 px-3.5 py-2.5 rounded text-center mb-1 shadow-lg">
+                      <p
+                        id="active-subtitle-text"
+                        className="text-on-surface font-headline-sm text-headline-sm font-semibold tracking-tight text-balance leading-snug"
+                      >
+                        &ldquo;{activeSubtitle}&rdquo;
+                      </p>
+                      <div className="flex items-center justify-center gap-2 mt-1 text-[11px] text-primary font-label-mono">
+                        <span className="material-symbols-outlined text-[12px]">subtitles</span>
+                        <span>Active Caption Sync · {activeTimeRange}</span>
+                      </div>
                     </div>
                   </div>
-                </div>
+                )}
               </div>
 
               {/* Native Custom Playback Controls Bar */}
@@ -1066,7 +1096,10 @@ export default function VideoReviewCaptionsScreen({ projectId }: { projectId: st
                 <div className="group relative cursor-pointer px-1 py-1" onClick={handleSeek}>
                   <div className="h-1.5 w-full bg-surface-container-highest rounded-full overflow-hidden relative">
                     {/* Buffered progress */}
-                    <div className="absolute left-0 top-0 bottom-0 w-3/4 bg-outline-variant/40 rounded-full" />
+                    <div
+                      className="absolute left-0 top-0 bottom-0 bg-outline-variant/40 rounded-full transition-all duration-200"
+                      style={{ width: `${bufferedPercent}%` }}
+                    />
                     {/* Playhead progress */}
                     <div
                       id="playback-progress"
@@ -1099,6 +1132,14 @@ export default function VideoReviewCaptionsScreen({ projectId }: { projectId: st
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      title={showCaptionOverlay ? "Hide caption preview overlay" : "Show caption preview overlay"}
+                      className={`p-1 rounded hover:bg-surface-container-high transition-colors ${showCaptionOverlay ? "text-primary" : "text-on-surface-variant hover:text-on-surface"}`}
+                      onClick={() => setShowCaptionOverlay((prev) => !prev)}
+                    >
+                      <span className="material-symbols-outlined text-[19px]">closed_caption</span>
+                    </button>
                     <button
                       type="button"
                       title={isMuted ? "Unmute audio" : "Mute audio"}
@@ -1134,10 +1175,16 @@ export default function VideoReviewCaptionsScreen({ projectId }: { projectId: st
               <button
                 type="button"
                 style={{ backgroundColor: "#e5a93c", color: "#432c00" }}
-                className="w-full py-3 px-4 rounded-lg bg-primary-container text-on-primary font-headline-sm text-headline-sm font-semibold flex items-center justify-center gap-2 hover:bg-[#F4C455] active:opacity-90 transition-colors shadow-md group"
-                onClick={() => setShowApprovalModal(true)}
+                className="w-full py-3 px-4 rounded-lg bg-primary-container text-on-primary font-headline-sm text-headline-sm font-semibold flex items-center justify-center gap-2 hover:bg-[#F4C455] active:opacity-90 transition-colors shadow-md group cursor-pointer"
+                onClick={() => {
+                  if (isApproved) {
+                    router.push(`/projects/${projectId}/export?video=${video?.id || ""}`);
+                  } else {
+                    setShowApprovalModal(true);
+                  }
+                }}
               >
-                <span>Approve &amp; continue to publish</span>
+                <span>{isApproved ? "Continue to publish" : "Approve & continue to publish"}</span>
                 <span className="material-symbols-outlined text-[20px] group-hover:translate-x-0.5 transition-transform">
                   arrow_forward
                 </span>

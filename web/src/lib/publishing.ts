@@ -5,6 +5,10 @@ import { getDb } from "./mongodb.ts";
 import { generateId } from "./auth.ts";
 import type { InstagramConnectionDoc } from "./instagram.ts";
 import { createMediaGrant } from "./assets.ts";
+import { decryptSecret } from "./encryption.ts";
+import { createPresignedGetUrl } from "./r2.ts";
+
+const META_GRAPH_API_BASE = "https://graph.instagram.com/v20.0";
 
 // Generic record type for untyped MongoDB collections
 interface GenericEntityDoc {
@@ -1016,7 +1020,81 @@ export async function executePostNow(params: {
     { $set: { state: "preparing", updatedAt: new Date() } }
   );
 
-  // Generate media grant for video asset
+  const shouldUseLiveMeta =
+    process.env.INSTAGRAM_DEV_MOCK !== "true" &&
+    process.env.NODE_ENV !== "test" &&
+    !simulateFailurePhase;
+
+  const connDoc = shouldUseLiveMeta
+    ? await db.collection<InstagramConnectionDoc>("instagramConnections").findOne({ ownerId })
+    : null;
+
+  let liveAccessToken: string | null = null;
+  if (shouldUseLiveMeta) {
+    if (!connDoc || connDoc.state !== "connected" || !connDoc.encryptedToken || !connDoc.instagramUserId) {
+      await db.collection<PublishIntentDoc>("publishIntents").updateOne(
+        { _id: intentId },
+        {
+          $set: {
+            state: "paused_auth",
+            error: {
+              code: "RECONNECT_REQUIRED",
+              message: "Active Instagram professional connection is required to publish.",
+            },
+            claim: null,
+            updatedAt: new Date(),
+          },
+          $inc: { revision: 1 },
+        }
+      );
+      return (await db.collection<PublishIntentDoc>("publishIntents").findOne({ _id: intentId }))!;
+    }
+    try {
+      const associatedData = `${ownerId}:${connDoc._id}:instagram_access_token`;
+      const decrypted = decryptSecret(connDoc.encryptedToken, associatedData);
+      if (decrypted && !decrypted.startsWith("mock_tok_")) {
+        liveAccessToken = decrypted;
+      }
+    } catch {
+      await db.collection<PublishIntentDoc>("publishIntents").updateOne(
+        { _id: intentId },
+        {
+          $set: {
+            state: "paused_auth",
+            error: {
+              code: "TOKEN_DECRYPT_FAILED",
+              message: "Stored Instagram credentials could not be decrypted. Please reconnect Instagram.",
+            },
+            claim: null,
+            updatedAt: new Date(),
+          },
+          $inc: { revision: 1 },
+        }
+      );
+      return (await db.collection<PublishIntentDoc>("publishIntents").findOne({ _id: intentId }))!;
+    }
+
+    if (!liveAccessToken && process.env.NODE_ENV === "production") {
+      await db.collection<PublishIntentDoc>("publishIntents").updateOne(
+        { _id: intentId },
+        {
+          $set: {
+            state: "paused_auth",
+            error: {
+              code: "RECONNECT_REQUIRED",
+              message: "Connect a real Instagram Creator or Business account in Settings > Integrations before publishing.",
+            },
+            claim: null,
+            updatedAt: new Date(),
+          },
+          $inc: { revision: 1 },
+        }
+      );
+      return (await db.collection<PublishIntentDoc>("publishIntents").findOne({ _id: intentId }))!;
+    }
+  }
+
+  // Generate media grant record for video asset (audit trail + revocability)
   try {
     await createMediaGrant({
       ownerId,
@@ -1034,14 +1112,294 @@ export async function executePostNow(params: {
             code: "MEDIA_ACCESS_FAILED",
             message: "Failed to generate media grant for video.",
           },
+          claim: null,
           updatedAt: new Date(),
         },
+        $inc: { revision: 1 },
       }
     );
     return (await db.collection<PublishIntentDoc>("publishIntents").findOne({ _id: intentId }))!;
   }
 
-  // Simulated failure in container phase (for testing)
+  // ── Live Meta Instagram Graph API Reels Publishing ─────────────────────────
+  if (liveAccessToken && connDoc?.instagramUserId) {
+    const failSafe = async (code: string, message: string, phase: "container" | "processing" = "container") => {
+      const failTime = new Date();
+      await db.collection<PublishIntentDoc>("publishIntents").updateOne(
+        { _id: intentId },
+        {
+          $set: {
+            state: "failed_safe",
+            error: { code, message },
+            claim: null,
+            updatedAt: failTime,
+          },
+          $inc: { revision: 1 },
+        }
+      );
+      await db.collection<PublishAttemptDoc>("publishAttempts").updateOne(
+        { _id: attemptId },
+        {
+          $set: {
+            phase,
+            submissionState: "failed_safe",
+            error: { code, message },
+            updatedAt: failTime,
+          },
+        }
+      );
+      return (await db.collection<PublishIntentDoc>("publishIntents").findOne({ _id: intentId }))!;
+    };
+
+    const assetDoc = await db
+      .collection<{ _id: string; objectKey?: string; ownerId: string; state: string }>("assets")
+      .findOne({ _id: payload.assetId, ownerId });
+
+    if (!assetDoc?.objectKey || assetDoc.state !== "ready") {
+      return await failSafe("MEDIA_NOT_READY", "Rendered MP4 asset is missing or not ready for Instagram ingestion.");
+    }
+
+    let videoUrl: string;
+    try {
+      // Short-lived direct R2 URL (15m) so Meta's downloader fetches the MP4 without hitting serverless payload limits.
+      videoUrl = await createPresignedGetUrl({
+        objectKey: assetDoc.objectKey,
+        expirySeconds: 900,
+        responseContentType: "video/mp4",
+      });
+    } catch {
+      return await failSafe("MEDIA_URL_FAILED", "Failed to generate temporary video URL for Instagram.");
+    }
+
+    const igUserId = connDoc.instagramUserId;
+
+    // Phase 1: Create Reels media container
+    let containerId = "";
+    try {
+      const createParams = new URLSearchParams({
+        media_type: "REELS",
+        video_url: videoUrl,
+        caption: payload.caption || "",
+        share_to_feed: "true",
+        access_token: liveAccessToken,
+      });
+
+      const createRes = await fetch(`${META_GRAPH_API_BASE}/${encodeURIComponent(igUserId)}/media`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: createParams.toString(),
+        signal: AbortSignal.timeout(30000),
+      });
+
+      const createJson = (await createRes.json().catch(() => ({}))) as {
+        id?: string;
+        error?: { message?: string; code?: number; error_subcode?: number };
+      };
+
+      if (!createRes.ok || !createJson.id) {
+        const metaMsg = createJson.error?.message || `Meta container creation failed (HTTP ${createRes.status}).`;
+        return await failSafe("CONTAINER_CREATION_FAILED", metaMsg);
+      }
+
+      containerId = createJson.id;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Network error while creating Instagram media container.";
+      return await failSafe("CONTAINER_CREATION_FAILED", msg);
+    }
+
+    await db.collection<PublishAttemptDoc>("publishAttempts").updateOne(
+      { _id: attemptId },
+      { $set: { phase: "processing", containerId, updatedAt: new Date() } }
+    );
+    await db.collection<PublishIntentDoc>("publishIntents").updateOne(
+      { _id: intentId },
+      { $set: { state: "processing", updatedAt: new Date() } }
+    );
+
+    // Phase 2: Poll container processing status until FINISHED (max ~120s)
+    const pollDeadline = Date.now() + 120 * 1000;
+    let ready = false;
+    let lastStatus = "IN_PROGRESS";
+    while (Date.now() < pollDeadline) {
+      try {
+        const statusUrl = new URL(`${META_GRAPH_API_BASE}/${encodeURIComponent(containerId)}`);
+        statusUrl.searchParams.set("fields", "status_code,status");
+        statusUrl.searchParams.set("access_token", liveAccessToken);
+
+        const statusRes = await fetch(statusUrl.toString(), {
+          signal: AbortSignal.timeout(15000),
+        });
+        const statusJson = (await statusRes.json().catch(() => ({}))) as {
+          status_code?: string;
+          status?: string;
+          error?: { message?: string };
+        };
+
+        if (!statusRes.ok) {
+          return await failSafe(
+            "CONTAINER_STATUS_FAILED",
+            statusJson.error?.message || `Failed to poll Instagram media status (HTTP ${statusRes.status}).`,
+            "processing"
+          );
+        }
+
+        const code = String(statusJson.status_code || "").toUpperCase();
+        if (code) lastStatus = code;
+
+        if (code === "FINISHED" || code === "PUBLISHED") {
+          ready = true;
+          break;
+        }
+        if (code === "ERROR" || code === "EXPIRED") {
+          return await failSafe(
+            "CONTAINER_PROCESSING_FAILED",
+            statusJson.status || `Instagram rejected or failed to process the video (${code}).`,
+            "processing"
+          );
+        }
+      } catch {
+        // Transient poll network failure — continue until pollDeadline
+      }
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+
+    if (!ready) {
+      return await failSafe(
+        "CONTAINER_PROCESSING_TIMEOUT",
+        `Instagram video processing did not complete in time (last status: ${lastStatus}).`,
+        "processing"
+      );
+    }
+
+    // Phase 3: Persist submissionBarrier before calling media_publish
+    const submissionTime = new Date();
+    await db.collection<PublishIntentDoc>("publishIntents").updateOne(
+      { _id: intentId },
+      { $set: { submissionBarrier: true, state: "submitting", updatedAt: submissionTime } }
+    );
+    await db.collection<PublishAttemptDoc>("publishAttempts").updateOne(
+      { _id: attemptId },
+      {
+        $set: {
+          phase: "publish",
+          submissionState: "request_started",
+          requestStartedAt: submissionTime,
+          updatedAt: submissionTime,
+        },
+      }
+    );
+
+    let providerMediaId = "";
+    try {
+      const pubParams = new URLSearchParams({
+        creation_id: containerId,
+        access_token: liveAccessToken,
+      });
+      const pubRes = await fetch(`${META_GRAPH_API_BASE}/${encodeURIComponent(igUserId)}/media_publish`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: pubParams.toString(),
+        signal: AbortSignal.timeout(30000),
+      });
+      const pubJson = (await pubRes.json().catch(() => ({}))) as {
+        id?: string;
+        error?: { message?: string };
+      };
+
+      if (pubRes.status >= 400 && pubRes.status < 500 && pubJson.error) {
+        return await failSafe("PUBLISH_REJECTED", pubJson.error.message || `Instagram publish rejected (HTTP ${pubRes.status}).`, "processing");
+      }
+
+      if (!pubRes.ok || !pubJson.id) {
+        throw new Error(pubJson.error?.message || `Ambiguous Instagram publish response (HTTP ${pubRes.status}).`);
+      }
+
+      providerMediaId = pubJson.id;
+    } catch (err: unknown) {
+      const unknownTime = new Date();
+      const msg = err instanceof Error ? err.message : "Provider timeout occurred after submission barrier.";
+      await db.collection<PublishIntentDoc>("publishIntents").updateOne(
+        { _id: intentId },
+        {
+          $set: {
+            state: "outcome_unknown",
+            error: {
+              code: "OUTCOME_UNKNOWN",
+              message: `${msg} Verify on Instagram before retrying to avoid duplicate posts.`,
+            },
+            claim: null,
+            updatedAt: unknownTime,
+          },
+          $inc: { revision: 1 },
+        }
+      );
+      await db.collection<PublishAttemptDoc>("publishAttempts").updateOne(
+        { _id: attemptId },
+        { $set: { submissionState: "outcome_unknown", error: { code: "OUTCOME_UNKNOWN", message: msg }, updatedAt: unknownTime } }
+      );
+      return (await db.collection<PublishIntentDoc>("publishIntents").findOne({ _id: intentId }))!;
+    }
+
+    // Phase 4: Best-effort permalink lookup (never fail an already-published Reel)
+    let permalink: string | null = null;
+    try {
+      const permUrl = new URL(`${META_GRAPH_API_BASE}/${encodeURIComponent(providerMediaId)}`);
+      permUrl.searchParams.set("fields", "permalink,shortcode");
+      permUrl.searchParams.set("access_token", liveAccessToken);
+      const permRes = await fetch(permUrl.toString(), { signal: AbortSignal.timeout(10000) });
+      if (permRes.ok) {
+        const permJson = (await permRes.json().catch(() => ({}))) as {
+          permalink?: string;
+          shortcode?: string;
+        };
+        permalink =
+          permJson.permalink ||
+          (permJson.shortcode ? `https://www.instagram.com/reel/${permJson.shortcode}/` : null);
+      }
+    } catch {
+      // Leave permalink null when Meta lookup is slow; publication already succeeded.
+    }
+
+    const publishedAt = new Date();
+    const finalLiveIntent = await db.collection<PublishIntentDoc>("publishIntents").findOneAndUpdate(
+      { _id: intentId },
+      {
+        $set: {
+          state: "published",
+          unresolved: false,
+          publishedAt,
+          providerMediaId,
+          permalink,
+          error: null,
+          claim: null,
+          updatedAt: publishedAt,
+        },
+        $inc: { revision: 1 },
+      },
+      { returnDocument: "after" }
+    );
+
+    await db.collection<PublishAttemptDoc>("publishAttempts").updateOne(
+      { _id: attemptId },
+      {
+        $set: {
+          submissionState: "confirmed",
+          providerMediaId,
+          ...(permalink ? { permalink } : {}),
+          updatedAt: publishedAt,
+        },
+      }
+    );
+
+    await db.collection<GenericEntityDoc>("projects").updateOne(
+      { _id: projectId },
+      { $set: { "flags.published": true, updatedAt: publishedAt } }
+    );
+
+    return finalLiveIntent!;
+  }
+
+  // Simulated failure in container phase (dev/test only)
   if (simulateFailurePhase === "container") {
     await db.collection<PublishIntentDoc>("publishIntents").updateOne(
       { _id: intentId },

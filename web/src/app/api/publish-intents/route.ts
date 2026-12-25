@@ -3,6 +3,8 @@ import { authenticateRequest, domainErrorResponse } from "@/lib/api-utils";
 import { createPublishIntent } from "@/lib/publishing";
 import { checkIdempotency, saveCommandReceipt } from "@/lib/idempotency";
 
+export const maxDuration = 300;
+
 /**
  * U02 POST /api/publish-intents
  * Create a publish intent for an approved video (Post now or Schedule).

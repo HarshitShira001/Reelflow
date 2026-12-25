@@ -9,6 +9,7 @@ import http from 'node:http';
 import net from 'node:net';
 import crypto from 'node:crypto';
 import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { pipeline } from 'node:stream/promises';
@@ -272,10 +273,13 @@ try {
     },
     serveUrl,
     codec: 'h264',
+    crf: 26,
+    pixelFormat: 'yuv420p',
+    x264Preset: 'veryfast',
     outputLocation: outputPath,
     inputProps,
     imageFormat: 'jpeg',
-    jpegQuality: 85,
+    jpegQuality: 80,
     port: renderPort,
     concurrency: Math.max(2, Math.min(4, os.cpus()?.length || 2)),
     timeoutInMilliseconds: 1200000,
@@ -297,6 +301,20 @@ try {
 
   if (!fs.existsSync(outputPath)) {
     throw new Error('Remotion did not produce output.mp4');
+  }
+
+  // Ensure moov atom is placed at the start of the MP4 for instant streaming/seeking
+  try {
+    const fastPath = path.join(workDir, 'output.faststart.mp4');
+    execFileSync('ffmpeg', ['-y', '-i', outputPath, '-c', 'copy', '-movflags', '+faststart', fastPath], {
+      stdio: 'ignore',
+      timeout: 60000,
+    });
+    if (fs.existsSync(fastPath) && fs.statSync(fastPath).size > 0) {
+      fs.renameSync(fastPath, outputPath);
+    }
+  } catch (err) {
+    console.warn('[sandbox-runner] faststart remux skipped:', err && err.message ? err.message : err);
   }
 
   updateStatus({ state: 'rendering', progressPercent: 100, currentFrame: totalFrames, totalFrames });

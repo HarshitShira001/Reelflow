@@ -518,9 +518,17 @@ export default function PublishExportScreen({ projectId = "demo" }: { projectId?
         throw new Error(json?.error?.message || "Publishing attempt failed");
       }
 
-      setPublishedResult(json.data);
-      setPipelineState("published");
-      showToast("Published Reel to Instagram successfully!", "check_circle");
+      if (json.data?.state === "published") {
+        setPublishedResult(json.data);
+        setPipelineState("published");
+        showToast("Published Reel to Instagram successfully!", "check_circle");
+      } else {
+        setPipelineState("failure");
+        showToast(
+          json.data?.error?.message || `Publishing stopped in state: ${json.data?.state || "unknown"}`,
+          "error"
+        );
+      }
     } catch (err: unknown) {
       setPipelineState("failure");
       showToast(err instanceof Error ? err.message : "Publishing failed", "error");

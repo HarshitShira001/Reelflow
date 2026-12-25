@@ -86,11 +86,10 @@ export async function requestDownloadGrant(
   };
 }
 
-const MEDIA_DOWNLOAD_CHUNK_BYTES = 2 * 1024 * 1024;
-
 /**
- * Downloads a media asset in bounded HTTP Range chunks so large MP4s stay below
- * serverless response limits, then saves the combined Blob via a browser download link.
+ * Downloads a media asset via the authorized media gateway URL. In production the
+ * gateway redirects (302) directly to a short-lived Cloudflare R2 URL with
+ * Content-Disposition: attachment, avoiding serverless payload limits and CORS.
  */
 export async function downloadMediaAsset(
   assetId: string,
@@ -101,80 +100,13 @@ export async function downloadMediaAsset(
     throw new Error("No download URL returned by server");
   }
 
-  let fetchUrl = grant.url;
-  if (typeof window !== "undefined" && grant.url.startsWith("http")) {
-    const parsed = new URL(grant.url);
-    if (parsed.origin !== window.location.origin) {
-      if (!parsed.pathname.startsWith("/api/media/")) {
-        const a = document.createElement("a");
-        a.href = grant.url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        return { bytes: grant.bytes || 0 };
-      }
-      fetchUrl = `${parsed.pathname}${parsed.search}`;
-    }
-  }
-
-  const chunks: ArrayBuffer[] = [];
-  let offset = 0;
-  let totalBytes = typeof grant.bytes === "number" && grant.bytes > 0 ? grant.bytes : 0;
-
-  while (true) {
-    const reqEnd =
-      totalBytes > 0
-        ? Math.min(offset + MEDIA_DOWNLOAD_CHUNK_BYTES - 1, totalBytes - 1)
-        : offset + MEDIA_DOWNLOAD_CHUNK_BYTES - 1;
-
-    const res = await fetch(fetchUrl, {
-      headers: { Range: `bytes=${offset}-${reqEnd}` },
-    });
-
-    if (!res.ok && res.status !== 206) {
-      throw new Error(`Download failed with status ${res.status}`);
-    }
-
-    const buf = await res.arrayBuffer();
-    if (res.status === 200) {
-      chunks.push(buf);
-      offset += buf.byteLength;
-      totalBytes = offset;
-      break;
-    }
-
-    const contentRange = res.headers.get("content-range") || "";
-    const match = contentRange.match(/^bytes\s+\d+-\d+\/(\d+)$/i);
-    if (match) {
-      totalBytes = parseInt(match[1], 10);
-    }
-
-    if (buf.byteLength === 0) {
-      throw new Error("Received empty media chunk during download.");
-    }
-
-    chunks.push(buf);
-    offset += buf.byteLength;
-
-    if (totalBytes > 0 && offset >= totalBytes) {
-      break;
-    }
-    if (!totalBytes && buf.byteLength < MEDIA_DOWNLOAD_CHUNK_BYTES) {
-      totalBytes = offset;
-      break;
-    }
-  }
-
-  const blob = new Blob(chunks, { type: "video/mp4" });
-  const blobUrl = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = blobUrl;
+  a.href = grant.url;
   a.download = filename;
+  a.rel = "noopener noreferrer";
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
 
-  return { bytes: totalBytes || blob.size };
+  return { bytes: grant.bytes || 0 };
 }

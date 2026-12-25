@@ -572,6 +572,8 @@ export async function deleteObject(params: {
 export async function createPresignedGetUrl(params: {
   objectKey: string;
   expirySeconds?: number; // default 900 (15 min), max 900
+  responseContentDisposition?: string;
+  responseContentType?: string;
 }): Promise<string> {
   validateObjectKey(params.objectKey);
 
@@ -586,10 +588,20 @@ export async function createPresignedGetUrl(params: {
   const command = new GetObjectCommand({
     Bucket: R2_BUCKET_NAME,
     Key: params.objectKey,
+    ...(params.responseContentDisposition
+      ? { ResponseContentDisposition: params.responseContentDisposition }
+      : {}),
+    ...(params.responseContentType
+      ? { ResponseContentType: params.responseContentType }
+      : {}),
   });
 
   const url = await getSignedUrl(client, command, { expiresIn });
   return url;
+}
+
+export function isR2MockMode(): boolean {
+  return USE_DEV_MOCK;
 }
 
 /**

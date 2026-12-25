@@ -37,7 +37,7 @@ async function connectFreshClient(): Promise<MongoClient> {
   if (shouldOverrideDns) {
     try {
       dns.setServers(["8.8.8.8", "1.1.1.1"]);
-    } catch {}
+    } catch { }
   }
   const client = new MongoClient(uri, options);
   return await client.connect();
@@ -74,4 +74,4 @@ export async function getDb(name = dbName): Promise<Db> {
   return client.db(name);
 }
 
-export default getClientPromise();
+export default getClientPromise;
