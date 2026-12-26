@@ -405,23 +405,41 @@ async function exchangeCodeForAccount(
   const accessToken = longLivedData.access_token || shortLivedToken;
   const expiresIn = longLivedData.expires_in || 5184000;
 
-  // Fetch account profile
-  const meUrl = new URL("https://graph.instagram.com/v20.0/me");
-  meUrl.searchParams.set("fields", "id,username,account_type");
-  meUrl.searchParams.set("access_token", accessToken);
+  // Fetch account profile (Meta returns "MEDIA_CREATOR" for Creator accounts on graph.instagram.com)
+  const fetchMe = async (fields: string) => {
+    const meUrl = new URL("https://graph.instagram.com/v20.0/me");
+    meUrl.searchParams.set("fields", fields);
+    meUrl.searchParams.set("access_token", accessToken);
+    return fetch(meUrl.toString());
+  };
 
-  const meRes = await fetch(meUrl.toString());
+  let meRes = await fetchMe("user_id,id,username,account_type");
+  if (!meRes.ok) {
+    meRes = await fetchMe("id,username,account_type");
+  }
   if (!meRes.ok) {
     throw new Error(`Failed to fetch Instagram account details: ${meRes.status}`);
   }
 
   const meData = await meRes.json();
+  const rawAccountType = String(meData.account_type || "").trim().toUpperCase();
+  const normalizedAccountType: InstagramAccountType | "PERSONAL" =
+    rawAccountType === "BUSINESS"
+      ? "BUSINESS"
+      : rawAccountType === "CREATOR" || rawAccountType === "MEDIA_CREATOR"
+        ? "CREATOR"
+        : "PERSONAL";
+
+  if (normalizedAccountType === "PERSONAL") {
+    console.warn(`[Instagram OAuth] Rejected unsupported account_type="${rawAccountType || "empty"}"`);
+  }
+
   return {
     token: accessToken,
     account: {
-      id: meData.id,
+      id: String(meData.user_id || meData.id),
       username: meData.username,
-      account_type: meData.account_type,
+      account_type: normalizedAccountType,
     },
     expiresInSeconds: expiresIn,
   };
